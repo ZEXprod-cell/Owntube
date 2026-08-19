@@ -131,8 +131,11 @@
           display:flex;align-items:center;justify-content:center;color:#000;font-size:12px;font-weight:800;}
         #authGateOverlay .ag-brand-name{font-size:18px;font-weight:800;color:#00ff85;}
         #authGateOverlay h2{margin:0 0 18px;font-size:16px;font-weight:500;color:#bbb;}
+        /* font-size:16px — намеренно: iOS Safari автоматически зумит
+           страницу при фокусе инпутов мельче 16px, и экран входа
+           «прыгал» при вводе логина/пароля. */
         #authGateOverlay input{width:100%;box-sizing:border-box;margin-bottom:10px;padding:11px 13px;
-          border-radius:9px;border:1px solid #2a2a30;background:#0f0f13;color:#eee;font-size:14px;
+          border-radius:9px;border:1px solid #2a2a30;background:#0f0f13;color:#eee;font-size:16px;
           outline:0;transition:border-color .15s;}
         #authGateOverlay input:focus{border-color:#00ff85;}
         #authGateOverlay button#agSubmit{width:100%;padding:11px;border-radius:9px;border:none;

@@ -1333,7 +1333,10 @@ async function hydratePlaylistsFromAccount(){
   if(!serverOnline)return;
   try{
     const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
-    if(!headers.Authorization)return;
+    // ИСПРАВЛЕНИЕ: без авторизации кэш надо ПОЧИСТИТЬ, а не просто
+    // пропустить загрузку — иначе после выхода из аккаунта на странице
+    // плейлистов продолжали отображаться чужие плейлисты из кэша.
+    if(!headers.Authorization){playlistsCache={};return;}
     const res=await fetch(`${SERVER_API}/library/playlists`,{headers});
     if(!res.ok)return;
     const data=await res.json();
@@ -2168,6 +2171,14 @@ function getArtistCoverUrl(name,type='profile'){
 // ══════════════════════════════════════════════════════════════
 // ДОБАВЛЕНО: страницы плейлистов — список плейлистов и просмотр одного.
 // ══════════════════════════════════════════════════════════════
+// ИСПРАВЛЕНИЕ: «1 тр.» / «21 тр.» — склонение слова «трек» под число.
+function pluralTracks(n){
+  const m10=n%10,m100=n%100;
+  if(m10===1&&m100!==11)return 'трек';
+  if(m10>=2&&m10<=4&&(m100<12||m100>14))return 'трека';
+  return 'треков';
+}
+
 async function renderPlaylistsPage(){
   const grid=document.getElementById('musicGrid');grid.innerHTML='';
   MS.mode='playlists';MS.artist=null;MS.album=null;
@@ -2195,7 +2206,7 @@ async function renderPlaylistsPage(){
     const pl=playlistsCache[id];
     const card=document.createElement('div');
     card.className='artist-card';card.style.cursor='pointer';
-    card.innerHTML=`<div class="artist-avatar" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#1a1a2a,#242438);color:var(--a)"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/><path d="M12 12H3M16 6H3M12 18H3"/></svg></div><div class="artist-name">${esc(pl.name)}</div><div class="artist-count">${pl.trackIds.length} тр.</div>`;
+    card.innerHTML=`<div class="artist-avatar" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#1a1a2a,#242438);color:var(--a)"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/><path d="M12 12H3M16 6H3M12 18H3"/></svg></div><div class="artist-name">${esc(pl.name)}</div><div class="artist-count">${pl.trackIds.length} ${pluralTracks(pl.trackIds.length)}</div>`;
     card.onclick=async()=>{const all=await buildAllTracks();renderPlaylistDetail(id,all);};
     wrap.appendChild(card);
   }
@@ -2218,7 +2229,15 @@ async function renderPlaylistDetail(playlistId,allTracks){
 
   header.appendChild(mkBtn(`${ICONS.play} <span>Слушать</span>`,()=>{
     if(!tracks.length)return;
-    MP.queue=tracks.map(t=>t.id);MP.shuffle=false;MP.queueIdx=0;
+    // ИСПРАВЛЕНИЕ: раньше кнопка принудительно выключала shuffle
+    // (MP.shuffle=false), не синхронизируя это с UI — индикатор
+    // перемешивания продолжал гореть, а очередь строилась немешаная.
+    // Теперь уважаем текущий режим: если перемешивание включено —
+    // играем перемешанную очередь, начиная с первого трека плейлиста.
+    MP.queue=tracks.map(t=>t.id);
+    if(MP.shuffle)MP.shuffled=mShuffleArr(MP.queue);
+    const q=MP.shuffle?MP.shuffled:MP.queue;
+    MP.queueIdx=Math.max(0,q.indexOf(tracks[0].id));
     mPlay(tracks[0].id);
   }));
   header.appendChild(mkBtn('<span>Переименовать</span>',async()=>{
@@ -2242,16 +2261,31 @@ async function renderPlaylistDetail(playlistId,allTracks){
 
 // ДОБАВЛЕНО: попап выбора/создания плейлиста — открывается с кнопки
 // "добавить в плейлист" на карточке трека.
+// ИСПРАВЛЕНИЕ: обработчик "клик вне попапа" теперь один на всё время
+// работы — раньше при каждом перерисовывании попапа (после добавления/
+// удаления трека) старый обработчик оставался висеть на document и они
+// накапливались.
+let playlistPickerOutsideHandler=null;
+function dismissPlaylistPickerOutsideHandler(){
+  if(playlistPickerOutsideHandler){
+    document.removeEventListener('click',playlistPickerOutsideHandler);
+    playlistPickerOutsideHandler=null;
+  }
+}
 async function openPlaylistPicker(track,anchorEl){
+  dismissPlaylistPickerOutsideHandler();
   document.querySelectorAll('.playlist-picker').forEach(p=>p.remove());
   await hydratePlaylistsFromAccount();
 
   const pop=document.createElement('div');
   pop.className='playlist-picker';
   pop.style.cssText='position:fixed;z-index:99997;background:#1a1a1a;border:1px solid var(--b);border-radius:10px;padding:8px;min-width:200px;max-height:280px;overflow-y:auto;box-shadow:0 10px 30px rgba(0,0,0,.6);';
-  const rect=anchorEl.getBoundingClientRect();
-  pop.style.top=Math.min(rect.bottom+6,window.innerHeight-300)+'px';
-  pop.style.left=Math.min(rect.left,window.innerWidth-220)+'px';
+  const rect=(anchorEl&&anchorEl.isConnected)?anchorEl.getBoundingClientRect():{left:16,bottom:80};
+  // ИСПРАВЛЕНИЕ: на узких/низких экранах (телефоны) попап мог уехать за
+  // край окна — снизу/слева ограничиваем рамкой экрана, сверху не даём
+  // стать отрицательным.
+  pop.style.top=Math.max(8,Math.min(rect.bottom+6,window.innerHeight-300))+'px';
+  pop.style.left=Math.max(8,Math.min(rect.left,window.innerWidth-220))+'px';
 
   const ids=Object.keys(playlistsCache);
   if(!ids.length){
@@ -2285,8 +2319,14 @@ async function openPlaylistPicker(track,anchorEl){
 
   document.body.appendChild(pop);
   setTimeout(()=>{
-    const closeOnOutside=(e)=>{if(!pop.contains(e.target)){pop.remove();document.removeEventListener('click',closeOnOutside);}};
-    document.addEventListener('click',closeOnOutside);
+    dismissPlaylistPickerOutsideHandler();
+    playlistPickerOutsideHandler=(e)=>{
+      if(!pop.contains(e.target)){
+        pop.remove();
+        dismissPlaylistPickerOutsideHandler();
+      }
+    };
+    document.addEventListener('click',playlistPickerOutsideHandler);
   },0);
 }
 
@@ -3137,6 +3177,9 @@ function injectPlaylistsNavButton(){
 // ДОБАВЛЕНО: своя модалка ввода текста вместо нативного prompt() —
 // раньше выбор названия плейлиста выглядел как системное окно браузера/
 // уведомление сервера, а не часть интерфейса сайта.
+// ИСПРАВЛЕНИЕ: font-size инпута — 16px, иначе iOS Safari при фокусе
+// автоматически приближает страницу (все инпуты <16px зумятся), и
+// модалка уезжала при вводе названия плейлиста на iPhone.
 // ══════════════════════════════════════════════════════════════
 function askTextModal(title,defaultValue,submitLabel){
   return new Promise(resolve=>{
@@ -3147,7 +3190,7 @@ function askTextModal(title,defaultValue,submitLabel){
     overlay.innerHTML=`
       <div style="width:320px;max-width:90vw;padding:24px;border-radius:14px;background:#16161c;border:1px solid rgba(0,255,133,.18);box-shadow:0 20px 60px rgba(0,0,0,.55);">
         <div style="font-size:15px;font-weight:600;color:#eee;margin-bottom:14px;">${esc(title)}</div>
-        <input id="askTextInput" type="text" value="${esc(defaultValue||'')}" style="width:100%;box-sizing:border-box;padding:11px 13px;border-radius:9px;border:1px solid #2a2a30;background:#0f0f13;color:#eee;font-size:14px;outline:0;margin-bottom:14px;">
+        <input id="askTextInput" type="text" value="${esc(defaultValue||'')}" style="width:100%;box-sizing:border-box;padding:11px 13px;border-radius:9px;border:1px solid #2a2a30;background:#0f0f13;color:#eee;font-size:16px;outline:0;margin-bottom:14px;">
         <div style="display:flex;gap:8px;">
           <button id="askTextCancel" style="flex:1;padding:10px;border-radius:9px;border:1px solid #2a2a30;background:transparent;color:#aaa;font-size:13px;cursor:pointer;">Отмена</button>
           <button id="askTextOk" style="flex:1;padding:10px;border-radius:9px;border:none;background:#00ff85;color:#000;font-weight:700;font-size:13px;cursor:pointer;">${esc(submitLabel||'Готово')}</button>
@@ -3222,6 +3265,17 @@ function applyPlaylistButtonCssFix(){
     }
     .tp-track:hover .tp-playlist-btn{opacity:1;}
     .tp-playlist-btn:hover{background:var(--a);color:#000;}
+    /* ИСПРАВЛЕНИЕ (плейлисты на телефоне): кнопки «добавить в плейлист»
+       были видны только по :hover, а на тач-экранах hover не наступает
+       никогда — на iPhone кнопку было физически не видно, трек нельзя
+       было добавить в плейлист. На устройствах без курсора показываем
+       их всегда (чуть полупрозрачными, чтобы не кричали). */
+    @media (hover:none),(pointer:coarse){
+      .mc-playlist-btn{opacity:.75;}
+      .mc-playlist-btn:active{opacity:1;background:var(--a);color:#000;}
+      .tp-playlist-btn{opacity:.7;}
+      .tp-playlist-btn:active{opacity:1;background:var(--a);color:#000;}
+    }
   `;
   document.head.appendChild(style);
 }
@@ -3234,6 +3288,53 @@ function applyFullscreenCssFix(){
     .pb:fullscreen{border-radius:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;}
     .pb:fullscreen video{width:100%;height:100%;object-fit:contain;}
     video:fullscreen{width:100%;height:100%;object-fit:contain;}
+  `;
+  document.head.appendChild(style);
+}
+
+// ══════════════════════════════════════════════════════════════
+// ИСПРАВЛЕНИЕ: «чёлка» iPhone (notch / Dynamic Island).
+//
+// Приложение ставится на экран «Домой» как PWA (см. applyIosHomeScreenMeta:
+// apple-mobile-web-app-capable + viewport-fit=cover уже добавляются),
+// а значит рисуется ПОД системную строку состояния и вырез экрана.
+// Но шапка (.hdr) прибита к top:0 без учёта безопасной зоны — логотип
+// и строка поиска залезали прямо под чёлку/остров, а контент прятался
+// за неё.
+//
+// Решение без правки index.html: переопределяем переменную --hdr-h,
+// включив в неё env(safe-area-inset-top) — и ВСЕ правила, которые на неё
+// ссылаются (height шапки, top сайдбара и панели треков, margin-top
+// .main/.vp/.music-page/.dl-page, высота .music-page), автоматически
+// отъезжают вниз. Плюс padding-top самой шапке, чтобы её содержимое
+// центрировалось в оставшихся 56px ПОД вырезом, а не в нём.
+// На устройствах без выреза env(...) = 0 и ничего визуально не меняется.
+//
+// Важна точка вызова: ПОСЛЕ applyMobileEnhancements, чтобы этот <style>
+// оказался в <head> позже и его правила победили при конфликте.
+// ══════════════════════════════════════════════════════════════
+function applyNotchSafeAreaFix(){
+  if(document.getElementById('notchSafeAreaStyle'))return;
+  const style=document.createElement('style');
+  style.id='notchSafeAreaStyle';
+  style.textContent=`
+    :root{--hdr-h:calc(56px + env(safe-area-inset-top,0px));}
+    .hdr{padding-top:env(safe-area-inset-top,0px);}
+
+    /* Ландшафт iPhone: вырез уходит на боковую сторону экрана */
+    @media (orientation:landscape){
+      .hdr{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));}
+      .main,.vp,.dl-page{padding-left:max(24px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px));}
+      .music-lib{padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(24px,env(safe-area-inset-right,0px));}
+      .mbar{padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));}
+      #mobileBottomNav{padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px);}
+      .track-panel{padding-right:env(safe-area-inset-right,0px);}
+    }
+
+    /* Мини-плеер и нижняя навигация уже считают safe-area-inset-bottom
+       в applyMobileEnhancements; здесь дублируем нижний отступ для
+       десктопного .mbar на случай PWA-режима без браузерного UI. */
+    .mbar{padding-bottom:env(safe-area-inset-bottom,0px);}
   `;
   document.head.appendChild(style);
 }
@@ -3538,6 +3639,9 @@ async function init(){
 
   try{ applyMobileEnhancements(); }
   catch(e){ console.warn('[init] сбой мобильной адаптации (не критично):', e); }
+
+  try{ applyNotchSafeAreaFix(); } // ИСПРАВЛЕНИЕ: чёлка iPhone — см. комментарий у функции
+  catch(e){ console.warn('[init] сбой safe-area фикса (не критично):', e); }
 
   try{ applyFullscreenCssFix(); }
   catch(e){ console.warn('[init] сбой CSS-фикса фуллскрина (не критично):', e); }
