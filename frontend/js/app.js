@@ -28,8 +28,18 @@ const VS={
     if(f.size>50*1024*1024){const u=URL.createObjectURL(f);return{url:u,type:'large'};}
     if(this.RAM.has(id)){this._ord=this._ord.filter(x=>x!==id);this._ord.push(id);return{url:this.RAM.get(id),type:'small'};}
     const u=URL.createObjectURL(f);
-    while(this._sz+f.size>this.MAX*1024*1024&&this._ord.length){
-      const o=this._ord.shift();const ou=this.RAM.get(o);
+    // ДОБАВЛЕНО: никогда не вытесняем из кэша blob-URL ТЕКУЩЕГО открытого
+    // видео. Раньше цикл ниже отзывал (revoke) самую старую запись только
+    // по размеру кэша — если это оказывалось видео, которое прямо сейчас
+    // играет в плеере, его URL становился невалидным на лету. В Firefox
+    // это выглядит ровно как "Некорректный URI. Не удалось загрузить
+    // медиаресурс." — плеер внезапно ломается без явной причины.
+    let guard=0;
+    while(this._sz+f.size>this.MAX*1024*1024&&this._ord.length&&guard<this._ord.length){
+      const o=this._ord[0];
+      if(o===curVidId){ this._ord.push(this._ord.shift()); guard++; continue; } // отложить, попробовать следующую
+      this._ord.shift();
+      const ou=this.RAM.get(o);
       if(ou){URL.revokeObjectURL(ou);this._sz-=(this.get(o)||{}).size||0;this.RAM.delete(o);}
     }
     this.RAM.set(id,u);this._sz+=f.size;this._ord.push(id);return{url:u,type:'small'};
@@ -57,6 +67,14 @@ const ICONS = {
   likeFilled:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>',
   dislike:  '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>',
   dislikeFilled:'<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>',
+  // ДОБАВЛЕНО: перевод emoji-элементов интерфейса на SVG.
+  close:    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+  volumeOn: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+  volumeOff:'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M23 9l-6 6M17 9l6 6"/></svg>',
+  note:     '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  playlist: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/><path d="M12 12H3M16 6H3M12 18H3"/></svg>',
+  plus:     '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  comment:  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
 };
 function setIcon(el, name){
   if(!el) return;
@@ -74,6 +92,9 @@ let normalizationEnabled=localStorage.getItem('ot_normalization')!=='0'; // вк
 let mbarVisible=false;
 let tpVisible = false;
 let tpAlbum = null; // альбом открытый в trackPanel (artist|album)
+// ДОБАВЛЕНО: отличаем "настоящий" альбом/исполнителя от сгенерированной
+// подборки (например, "Случайная подборка") — нужно для фикса ниже.
+let tpIsGeneratedMix = false;
  
 // ====================== SERVER INTEGRATION ======================
 // ИСПРАВЛЕНИЕ: раньше был жёстко прописан 'http://localhost:3001'. При заходе
@@ -202,6 +223,20 @@ const _defThumbCache=new Map();
 // частично приходит из интернета. Сервер слушает 0.0.0.0 (доступен всем в
 // локальной сети) — вредоносное имя одного файла выполнилось бы в браузере
 // у КАЖДОГО, кто откроет библиотеку, а не только у скачавшего.
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: произвольный поиск — раньше поиск искал точную
+// подстроку целиком, теперь каждое слово запроса проверяется по
+// отдельности (и должно найтись хоть где-то в тексте), поэтому порядок
+// слов больше не важен: "кибитка тето" находит "Тето — Кибитка.mp3".
+// ══════════════════════════════════════════════════════════════
+function matchesQuery(text,query){
+  if(!query)return true;
+  const words=query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  if(!words.length)return true;
+  const t=(text||'').toLowerCase();
+  return words.every(w=>t.includes(w));
+}
+
 function esc(s){
   return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -216,7 +251,7 @@ function defThumb(name){
 }
 function isPlaceholder(d){return d&&d.startsWith('data:image/jpeg;base64,')&&d.length<9000;}
  
-function showMbar(){mbarVisible=true;document.getElementById('mbar').classList.add('active');document.getElementById('mbarTab').classList.add('active');document.getElementById('mbarTab').textContent='♪';}
+function showMbar(){mbarVisible=true;document.getElementById('mbar').classList.add('active');document.getElementById('mbarTab').classList.add('active');document.getElementById('mbarTab').innerHTML=ICONS.note;}
 function hideMbar(){mbarVisible=false;document.getElementById('mbar').classList.remove('active');document.getElementById('mbarTab').classList.remove('active');}
 function toggleMbar(){if(mbarVisible)hideMbar();else showMbar();}
  
@@ -302,13 +337,10 @@ async function renderAcmList(query=''){
     return;
   }
   if(query){
-    const q=query.toLowerCase();
-    items=items.filter(i=>
-      i.name.toLowerCase().includes(q)||
-      (i.filename||'').toLowerCase().includes(q)||
-      (i.matchedAlbums||[]).join(' ').toLowerCase().includes(q)||
-      (i.matchedArtists||[]).join(' ').toLowerCase().includes(q)
-    );
+    items=items.filter(i=>matchesQuery(
+      [i.name,i.filename,(i.matchedAlbums||[]).join(' '),(i.matchedArtists||[]).join(' ')].filter(Boolean).join(' '),
+      query
+    ));
   }
   if(!items.length){
     list.innerHTML='<div class="acm-empty">Нет аним. обложек на сервере</div>';
@@ -324,9 +356,9 @@ async function renderAcmList(query=''){
       const artists=(it.matchedArtists||[]).slice(0,2).join(', ');
       const albums=(it.matchedAlbums||[]).slice(0,2).join(', ');
       const typeLabels=(it.matchTypes||[]).map(t=>t==='album'?'альбом':t==='title'?'трек':'файл').join(', ');
-      matchHtml=`<div style="font-size:11px;color:var(--a);margin-top:3px">✅ ${typeLabels}${artists?' — '+artists:''}${albums?' — '+albums:''} (${it.matchedTrackCount} тр.)</div>`;
+      matchHtml=`<div style="font-size:11px;color:var(--a);margin-top:3px;display:flex;align-items:center;gap:4px"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg> ${typeLabels}${artists?' — '+artists:''}${albums?' — '+albums:''} (${it.matchedTrackCount} тр.)</div>`;
     }else{
-      matchHtml='<div style="font-size:11px;color:#e94560;margin-top:3px">⚠ нет совпадений</div>';
+      matchHtml='<div style="font-size:11px;color:#e94560;margin-top:3px;display:flex;align-items:center;gap:4px"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 1 21h22z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> нет совпадений</div>';
     }
     return `<div class="acm-item">
       <div class="acm-item-thumb">${thumb}</div>
@@ -475,7 +507,7 @@ async function renderPage(){
       } catch(e){ console.warn('Server video failed', e); }
     }
  
-    if(q){const ql=q.toLowerCase();list=list.filter(v=> (v.name||'').toLowerCase().includes(ql));}
+    if(q){list=list.filter(v=> matchesQuery(v.name,q));}
     if(curTab==='vert'||curPage==='vertical'){
       g.innerHTML='<div class="not-found"><h3>Определяем ориентацию видео...</h3></div>';
       await ensureServerOrientations(list);
@@ -496,6 +528,7 @@ async function renderPage(){
     if(!list.length){g.innerHTML=`<div class="not-found"><h3>Ничего не найдено</h3><p>Попробуйте изменить запрос</p></div>`;return;}
 
     if(curPage==='home'&&curTab==='all')list=list.filter(v=>!v.vertical);
+    updateShortsPromoBannerVisibility(); // ДОБАВЛЕНО
 
     initObs();
     const hist=JSON.parse(localStorage.getItem('ot_hist')||'[]');
@@ -519,6 +552,7 @@ function showDlPage(){
     p.pause(); p.src = '';
     document.getElementById('endScreen').classList.remove('show');
     curVidId = null;
+    setVideoUrl(null); // ДОБАВЛЕНО: очищаем ссылку при закрытии видео
   }
   document.getElementById('vp').classList.remove('on');
   document.getElementById('musicPage').classList.remove('on');
@@ -558,6 +592,7 @@ async function openVid(id) {
   }
 
   curVidId = id;
+  setVideoUrl(id); // ДОБАВЛЕНО: своя ссылка на видео
   curVid.id = id;
   curVid.url = url;
   curVid.type = 'large';
@@ -571,22 +606,11 @@ async function openVid(id) {
   document.getElementById('vpSize').textContent = '' + fmtSz(v.size || 0);
   document.getElementById('vpDate').textContent = '' + fmtDt(v.dateAdded || Date.now());
   const player = document.getElementById('player');
-  // ДОБАВЛЕНО: проверка поддержки формата ДО попытки воспроизведения.
-  // iOS Safari физически не умеет играть .webm/.mkv/.avi (в отличие от
-  // десктопных браузеров) — раньше такое видео просто вечно буферизовалось
-  // без вменяемой ошибки, что и выглядело как "зависание" на телефоне.
-  // Вотчдог зависаний (armStallTimer/recoverFromStall, см. ниже) в этом
-  // случае бесполезен: сети всё в порядке, дело в самом формате.
-  const extMimeMap = {'.mp4':'video/mp4','.m4v':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.mkv':'video/x-matroska','.avi':'video/x-msvideo'};
-  const extMatch = /\.[a-z0-9]+$/i.exec(v.name || '');
-  const guessedMime = extMatch ? extMimeMap[extMatch[0].toLowerCase()] : null;
-  if (guessedMime && player.canPlayType(guessedMime) === '') {
-    alert(`Этот браузер не умеет проигрывать формат ${extMatch[0]} (${v.name}). На iPhone/iPad это особенно часто случается с .webm/.mkv/.avi — попробуйте открыть на компьютере или переконвертировать в .mp4.`);
-  }
   player.src = '';
   player.src = url;
   player.preload = 'auto';
   player.play().catch(() => {});
+  updateMediaSession({title:v.name,artist:'Owntube',coverUrl:v.coverUrl||null}); // ДОБАВЛЕНО
   document.getElementById('endScreen').classList.remove('show');
   const hist = JSON.parse(localStorage.getItem('ot_hist') || '[]');
   const idx = hist.indexOf(id);
@@ -653,6 +677,7 @@ function resetApp(skipRender=false){
     document.getElementById('vp').classList.remove('on');
     document.getElementById('endScreen').classList.remove('show');
     curVidId=null;
+    setVideoUrl(null); // ДОБАВЛЕНО: очищаем ссылку при закрытии видео
   }
   if(curVid.type==='large'&&curVid.url)URL.revokeObjectURL(curVid.url);
   curVid.url=null;curVid.type=null;curVid.id=null;
@@ -671,6 +696,7 @@ function showMusicPage(q=''){
   resetApp(true);
   curPage='music';
   curVidId=null;
+  setVideoUrl(null); // ДОБАВЛЕНО: очищаем ссылку при закрытии видео
   document.querySelectorAll('.si').forEach(item=>item.classList.toggle('on',item.dataset.p==='music'));
   document.getElementById('mainC').style.display='none';
   document.getElementById('vp').classList.remove('on');
@@ -687,6 +713,7 @@ function showMusicPage(q=''){
 }
 function hideMusicPage(){
   tpAlbum = null;
+  tpIsGeneratedMix = false;
   pauseAnimCovers();
   document.getElementById('musicPage').classList.remove('on');
   if(!curVidId)document.getElementById('mainC').style.display='';
@@ -752,35 +779,104 @@ function initPlayerControls(){
   // плеер мог зависнуть навсегда без единого признака ошибки. Здесь ловим
   // 'error' и длительный 'waiting' без прогресса и пробуем восстановиться
   // однократным reload с той же позиции; если не помогает — сообщаем.
+  //
+  // ИСПРАВЛЕНИЕ: раньше таймер перевзводился только по 'waiting' и ждал
+  // ровно 15 сек, даже если байты в этот момент реально текли — просто
+  // медленно (обычное дело на мобильном Wi-Fi/LTE). Медленное, но РАБОЧЕЕ
+  // соединение через 15 сек всё равно попадало под "восстановление":
+  // player.load() сбрасывал уже накопленный буфер и качал заново — на
+  // медленной сети это создавало порочный круг перезапусков, что и
+  // выглядело как "зависание больших файлов на мобиле". Теперь таймер
+  // перевзводится ещё и по 'progress' (данные реально идут) — срабатывает,
+  // только если за всё окно не пришло вообще ни байта, то есть при
+  // настоящем клине. Окно увеличено до 30 сек для мобильных сетей.
+  // Восстановление ограничено 2 попытками подряд на одной позиции, дальше —
+  // одно сообщение вместо повторяющихся alert'ов.
   let stallTimer=null;
   let lastStallTime=-1;
-  let recoverAttempted=false;
+  let recoverAttempts=0;
   function clearStallTimer(){clearTimeout(stallTimer);stallTimer=null;}
+  // ИСПРАВЛЕНИЕ: "видео на миг пропадает и снова появляется, продолжая с
+  // того же места" — это и был сам вотчдог, срабатывающий ложно. Условие
+  // "30 сек без 'progress'" неверно приравнивалось к "зависанию": если
+  // браузер уже накачал большой буфер вперёд, он совершенно нормально
+  // перестаёт качать новые байты, пока не доиграет накопленное — 'progress'
+  // может не быть долго, а воспроизведение при этом идёт без проблем.
+  // Раньше в этот момент всё равно срабатывал player.load() — секундная
+  // "пропажа" картинки с последующим возвратом на ту же секунду ровно то,
+  // что вы видите. Теперь перед восстановлением явно проверяем реальный
+  // запас буфера (player.buffered): если впереди текущей позиции ещё есть
+  // добрый запас — это не зависание, а здоровая буферизация, просто
+  // перевзводим таймер и ничего не трогаем.
+  function bufferedAheadSeconds(){
+    try{
+      const t=player.currentTime;
+      for(let i=0;i<player.buffered.length;i++){
+        if(player.buffered.start(i)<=t+0.5 && player.buffered.end(i)>t){
+          return player.buffered.end(i)-t;
+        }
+      }
+    }catch(e){}
+    return 0;
+  }
   function armStallTimer(){
     clearStallTimer();
     stallTimer=setTimeout(()=>{
       if(player.paused||!curVidId)return;
+      // ДОБАВЛЕНО: readyState — собственная оценка браузера, может ли он
+      // играть дальше прямо сейчас. >=3 (HAVE_FUTURE_DATA) значит браузер
+      // сам уверен, что данных достаточно — это надёжнее, чем только
+      // вручную парсить player.buffered, и снижает шанс ложной тревоги.
+      if(player.readyState>=3||bufferedAheadSeconds()>2){ armStallTimer(); return; } // ложная тревога
       recoverFromStall();
-    },15000);
+    },30000);
   }
   function recoverFromStall(){
     const t=player.currentTime;
-    if(t===lastStallTime && recoverAttempted){
+    if(t===lastStallTime){recoverAttempts++;}else{lastStallTime=t;recoverAttempts=1;}
+    if(recoverAttempts>2){
       alert('Видео зависло из-за проблем с сетью/сервером. Попробуйте переключить видео заново.');
-      recoverAttempted=false;lastStallTime=-1;
+      recoverAttempts=0;lastStallTime=-1;
       return;
     }
-    lastStallTime=t;recoverAttempted=true;
-    const src=player.currentSrc||player.src;
-    player.load();
-    player.currentTime=t;
-    player.play().catch(()=>{});
+    // ДОБАВЛЕНО: первая попытка — "мягкая", без player.load(). Многие
+    // зависания снимаются простым повторным play() (например, пауза из-за
+    // политики автовоспроизведения), а полный load() гарантированно даёт
+    // видимую чёрную вспышку — оставляем его только на вторую попытку,
+    // если мягкая не помогла.
+    if(recoverAttempts===1){
+      player.play().catch(()=>{});
+    }else{
+      player.load();
+      player.currentTime=t;
+      player.play().catch(()=>{});
+    }
     armStallTimer();
   }
   player.addEventListener('waiting',armStallTimer);
-  player.addEventListener('playing',()=>{clearStallTimer();recoverAttempted=false;});
-  player.addEventListener('timeupdate',()=>{if(!player.paused)recoverAttempted=false;});
-  player.addEventListener('error',()=>{if(!player.paused||curVidId)recoverFromStall();});
+  player.addEventListener('progress',armStallTimer);
+  player.addEventListener('playing',()=>{clearStallTimer();recoverAttempts=0;});
+  player.addEventListener('timeupdate',()=>{if(!player.paused)recoverAttempts=0;});
+  player.addEventListener('error',()=>{
+    // ИСПРАВЛЕНИЕ: "перед проигрыванием говорит что формат неверен и
+    // проигрывает" — сама openVid() делает player.src=''; затем
+    // player.src=url; чтобы сбросить состояние. Пустой src сам по себе
+    // мгновенно вызывает 'error' с кодом 4 ("формат не поддерживается") —
+    // ЭТО и ловил обработчик, показывая тревогу за миг до того, как
+    // реальное видео преспокойно начинало играть. Вместо мгновенного
+    // alert ждём немного и проверяем, не разрешилось ли всё само —
+    // так гасятся любые подобные переходные ошибки, а не только эта.
+    const code=player.error&&player.error.code;
+    if(code===3||code===4){
+      setTimeout(()=>{
+        if(player.readyState===0 && player.error){
+          alert('Этот браузер не может воспроизвести данный файл (не поддерживается формат/кодек). Попробуйте открыть на компьютере или переконвертировать видео.');
+        }
+      },800);
+      return;
+    }
+    if(!player.paused||curVidId)recoverFromStall();
+  });
 
   player.addEventListener('play',()=>{updatePlayIcon();showControls();});
   player.addEventListener('pause',()=>{updatePlayIcon();pc.classList.add('show');pb.classList.remove('no-cursor');clearTimeout(hideTimer);});
@@ -930,6 +1026,7 @@ function initEvents(){
         p.pause(); p.src = '';
         document.getElementById('endScreen').classList.remove('show');
         curVidId = null;
+        setVideoUrl(null); // ДОБАВЛЕНО: очищаем ссылку при закрытии видео
       }
       document.getElementById('vp').classList.remove('on');
       document.getElementById('musicPage').classList.toggle('on', page === 'music');
@@ -939,6 +1036,8 @@ function initEvents(){
         showMusicPage();
       } else if (page === 'downloader') {
         showDlPage();
+      } else if (page === 'vertical') {
+        openShortsFeed(); // ДОБАВЛЕНО: полноэкранная лента вместо сетки
       } else {
         renderPage();
       }
@@ -972,6 +1071,7 @@ function initEvents(){
   };
  
   document.getElementById('mbarTab').onclick=toggleMbar;
+  document.getElementById('mbarTab').innerHTML=ICONS.note; // ДОБАВЛЕНО: переопределяем ♪ из HTML на SVG
 }
  
 function initSearch(){
@@ -1163,15 +1263,25 @@ function updateBar(track){
           }
           // Если та же анимация — просто убеждаемся что она играет/паузит в такт аудио
         } else if (cu) {
-          // Не заменяем существующую анимированную обложку статичной картинкой
-          if (!cw.querySelector('.anim-cover')) {
-            const existingImg = cw.querySelector('img');
+          // ИСПРАВЛЕНИЕ: "в случайной подборке анимированные обложки не
+          // исчезают". Правило "не заменять анимацию статичной картинкой"
+          // верно ТОЛЬКО для настоящего альбома (там анимация — обложка
+          // всего альбома, логично не мигать ею между треками). В
+          // сгенерированной подборке (tpIsGeneratedMix) треки — из разных
+          // альбомов/исполнителей, и анимация предыдущего трека не имеет
+          // отношения к текущему — её нужно честно менять на каждом треке.
+          if (tpIsGeneratedMix || !cw.querySelector('.anim-cover')) {
+            const existingImg = cw.querySelector('img.track-panel-cover');
             if (!existingImg || existingImg.src !== cu) {
               cw.innerHTML = `<img class="track-panel-cover" src="${cu}" alt="">`;
             }
           }
         } else {
-          if (!cw.querySelector('.track-panel-cover-ph') && !cw.querySelector('.anim-cover')) {
+          // ИСПРАВЛЕНИЕ: тот же принцип — если у трека вообще нет обложки
+          // (ни анимированной, ни статичной), в подборке нужно честно
+          // показать заглушку, а не оставлять чужую анимацию с прошлого
+          // трека висеть на экране.
+          if (tpIsGeneratedMix || (!cw.querySelector('.track-panel-cover-ph') && !cw.querySelector('.anim-cover'))) {
             cw.innerHTML = `<div class="track-panel-cover-ph"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#444" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg></div>`;
           }
         }
@@ -1210,6 +1320,75 @@ async function hydrateLikesFromAccount(){
  for(const id in music){trackLikesCache[id]=music[id];}
  saveTrackLikes(trackLikesCache);
  }catch(e){console.warn('Не удалось загрузить лайки аккаунта:',e.message);}
+}
+
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: плейлисты. Хранятся на сервере, привязаны к аккаунту (см.
+// backend /library/playlists). playlistsCache — локальное зеркало для
+// синхронного рендера, обновляется после каждой операции.
+// ══════════════════════════════════════════════════════════════
+let playlistsCache = {};
+
+async function hydratePlaylistsFromAccount(){
+  if(!serverOnline)return;
+  try{
+    const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
+    if(!headers.Authorization)return;
+    const res=await fetch(`${SERVER_API}/library/playlists`,{headers});
+    if(!res.ok)return;
+    const data=await res.json();
+    playlistsCache=(data&&data.playlists)||{};
+  }catch(e){console.warn('Не удалось загрузить плейлисты аккаунта:',e.message);}
+}
+
+async function createPlaylistOnAccount(name){
+  const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
+  if(!headers.Authorization){alert('Войдите в аккаунт, чтобы создавать плейлисты.');return null;}
+  try{
+    const res=await fetch(`${SERVER_API}/library/playlists`,{
+      method:'POST',headers:{'Content-Type':'application/json',...headers},
+      body:JSON.stringify({name})
+    });
+    const data=await res.json();
+    if(!res.ok){alert(data.error||'Не удалось создать плейлист');return null;}
+    playlistsCache[data.playlist.id]=data.playlist;
+    return data.playlist;
+  }catch(e){alert('Сервер недоступен');return null;}
+}
+
+async function deletePlaylistOnAccount(id){
+  const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
+  try{
+    const res=await fetch(`${SERVER_API}/library/playlists/${encodeURIComponent(id)}`,{method:'DELETE',headers});
+    if(res.ok)delete playlistsCache[id];
+    return res.ok;
+  }catch(e){return false;}
+}
+
+async function renamePlaylistOnAccount(id,name){
+  const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
+  try{
+    const res=await fetch(`${SERVER_API}/library/playlists/${encodeURIComponent(id)}`,{
+      method:'PATCH',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify({name})
+    });
+    const data=await res.json();
+    if(res.ok)playlistsCache[id]=data.playlist;
+    return res.ok;
+  }catch(e){return false;}
+}
+
+async function togglePlaylistTrack(playlistId,trackId,add){
+  const headers=window.owntubeAuthHeader?window.owntubeAuthHeader():{};
+  if(!headers.Authorization){alert('Войдите в аккаунт, чтобы управлять плейлистами.');return false;}
+  try{
+    const res=await fetch(`${SERVER_API}/library/playlists/${encodeURIComponent(playlistId)}/tracks`,{
+      method:'POST',headers:{'Content-Type':'application/json',...headers},
+      body:JSON.stringify({action:add?'add':'remove',trackId})
+    });
+    const data=await res.json();
+    if(res.ok)playlistsCache[playlistId]=data.playlist;
+    return res.ok;
+  }catch(e){return false;}
 }
 
 async function getTrackLikeState(track){
@@ -1345,10 +1524,15 @@ async function mPlay(id) {
 
   MP.audio.src = audioSrc;
   MP.audio.load();
+  MP.trackId = id;
+  // ИСПРАВЛЕНИЕ: метаданные Media Session теперь выставляются ДО play(),
+  // а не после. iOS Safari решает, разрешать ли фоновое аудио, в момент
+  // самого вызова play() внутри пользовательского жеста — если метаданных
+  // ещё нет, сессия может не засчитаться как "настоящий" медиаплеер.
+  updateMediaSession(track);
   MP.audio.play().catch(e => console.warn('play() rejected:', e));
   // Нормализация — запускаем асинхронно, не блокируем воспроизведение
   applyNormalization(audioSrc, track);
-  MP.trackId = id;
 
   const qIdx = MP.queue.indexOf(id);
   if (qIdx !== -1) MP.queueIdx = qIdx;
@@ -1410,8 +1594,102 @@ async function mPrev(){
 function openTrackPanelIfLoaded(){const panel=document.getElementById('trackPanel');if(panel.classList.contains('show')&&panel.classList.contains('collapsed')){panel.classList.remove('collapsed');tpVisible=true;}}
 function fisherYates(arr){const a=[...arr];for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 function mShuffleArr(arr){return fisherYates(arr);}
-MP.audio.addEventListener('play',()=>{playAnimCovers();refreshPlayingCards(MP.trackId);});
-MP.audio.addEventListener('pause',()=>{pauseAnimCovers();refreshPlayingCards(MP.trackId);});
+
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: Media Session API — чтобы музыка не обрывалась при
+// блокировке экрана/сворачивании браузера на телефоне.
+//
+// Диагноз: в коде нигде не было explicit-паузы по visibilitychange/blur —
+// значит воспроизведение останавливала сама ОС/браузер, а не приложение.
+// Мобильные браузеры (и Android, и iOS) считают вкладку без Media Session
+// "обычной вкладкой" и вправе прибить её аудио-поток при блокировке
+// экрана ради экономии батареи. Media Session API — это официальный
+// способ сказать системе "это легитимный фоновый плеер": он даёт
+// элементы управления на экране блокировки/в шторке уведомлений и
+// заметно снижает шанс, что система оборвёт воспроизведение.
+// ══════════════════════════════════════════════════════════════
+function updateMediaSession(track){
+  if(!('mediaSession' in navigator))return;
+  try{
+    const artUrl=track.coverUrl?(track.coverUrl.startsWith('http')?track.coverUrl:SERVER_API+track.coverUrl):null;
+    navigator.mediaSession.metadata=new MediaMetadata({
+      title: track.title||track.name||'Без названия',
+      artist: track.artist||'—',
+      album: track.album||'',
+      artwork: artUrl?[{src:artUrl,sizes:'512x512',type:'image/jpeg'}]:[]
+    });
+    navigator.mediaSession.playbackState='playing';
+  }catch(e){console.warn('[mediaSession] не удалось обновить метаданные:',e.message);}
+}
+let mediaSessionHandlersReady=false;
+function setupMediaSessionHandlers(){
+  if(!('mediaSession' in navigator)||mediaSessionHandlersReady)return;
+  mediaSessionHandlersReady=true;
+  try{
+    navigator.mediaSession.setActionHandler('play',()=>{
+      // ДОБАВЛЕНО: "не останавливается, но звука нет" — MP.audio всегда
+      // проходит через AudioContext (см. initEQ/applyNormalization для
+      // нормализации громкости). iOS подвешивает AudioContext при уходе
+      // в фон/блокировке экрана — сам <audio> продолжает считать, что
+      // играет (paused=false), а реального звука на выходе через
+      // подвешенный контекст нет. Тап "play" на экране блокировки — это
+      // легитимный пользовательский жест, самое надёжное место, чтобы
+      // попробовать разбудить контекст.
+      if(typeof aCtx!=='undefined'&&aCtx&&aCtx.state==='suspended')aCtx.resume().catch(()=>{});
+      MP.audio.play().catch(()=>{});
+    });
+    navigator.mediaSession.setActionHandler('pause',()=>mPause());
+    navigator.mediaSession.setActionHandler('previoustrack',()=>mPrev());
+    navigator.mediaSession.setActionHandler('nexttrack',()=>mNext());
+    navigator.mediaSession.setActionHandler('seekto',(d)=>{if(d.seekTime!=null)MP.audio.currentTime=d.seekTime;});
+  }catch(e){console.warn('[mediaSession] действия недоступны в этом браузере:',e.message);}
+
+  // ДОБАВЛЕНО: MP.audio создавался как new Audio() и никогда не вставлялся
+  // в реальный DOM — это известная тонкость именно для iOS: медиа-элемент
+  // вне живого дерева документа может ненадёжно передаваться в системную
+  // медиа-сессию при уходе в фон/блокировке экрана. Прикрепляем его к
+  // документу (визуально за пределами экрана, не display:none — некоторые
+  // реализации агрессивнее ужимают/приостанавливают именно скрытые через
+  // display:none медиаэлементы ради экономии энергии).
+  if(!MP.audio.isConnected){
+    MP.audio.style.cssText='position:fixed;left:-9999px;top:-9999px;width:0;height:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(MP.audio);
+  }
+
+  // ДОБАВЛЕНО: заново выставляем состояние Media Session ровно в момент
+  // ухода страницы в фон (блокировка экрана/сворачивание) — именно в эту
+  // секунду iOS решает, отдавать ли странице привилегию фонового аудио.
+  // "Освежаем" метаданные и playbackState на случай, если между стартом
+  // трека и уходом в фон прошло много времени и состояние протухло.
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='hidden'&&!MP.audio.paused&&'mediaSession' in navigator){
+      try{
+        navigator.mediaSession.playbackState='playing';
+        if(navigator.mediaSession.metadata){
+          // Пересоздаём тот же объект метаданных — некоторые версии WebKit
+          // требуют "свежего" MediaMetadata, а не переиспользованного.
+          navigator.mediaSession.metadata=new MediaMetadata({
+            title:navigator.mediaSession.metadata.title,
+            artist:navigator.mediaSession.metadata.artist,
+            album:navigator.mediaSession.metadata.album,
+            artwork:navigator.mediaSession.metadata.artwork,
+          });
+        }
+      }catch(e){console.warn('[mediaSession] не удалось освежить состояние при сворачивании:',e.message);}
+    }
+    // ДОБАВЛЕНО: возврат из фона — самый ранний надёжный момент вернуть
+    // звук. Пока страница в фоне/экран заблокирован, AudioContext обычно
+    // не разбудить (iOS требует активный передний план/жест), поэтому
+    // звук мог молчать всё это время, даже если плеер честно считал, что
+    // играет. Как только страница снова видима — пробуем разбудить сразу.
+    if(document.visibilityState==='visible'&&typeof aCtx!=='undefined'&&aCtx&&aCtx.state==='suspended'){
+      aCtx.resume().catch(()=>{});
+    }
+  });
+}
+
+MP.audio.addEventListener('play',()=>{playAnimCovers();refreshPlayingCards(MP.trackId);if('mediaSession' in navigator)navigator.mediaSession.playbackState='playing';});
+MP.audio.addEventListener('pause',()=>{pauseAnimCovers();refreshPlayingCards(MP.trackId);if('mediaSession' in navigator)navigator.mediaSession.playbackState='paused';});
 MP.audio.addEventListener('ended',()=>{if(MP.loop){MP.audio.currentTime=0;MP.audio.play().catch(()=>{});}else mNext();});
 MP.audio.addEventListener('timeupdate',()=>{
   const a=MP.audio;if(!a.duration)return;
@@ -1631,6 +1909,22 @@ async function buildAllTracks() {
   return all;
 }
 
+// ДОБАВЛЕНО: честная взвешенная случайная выборка без повторов (алгоритм
+// A-Res) — каждому треку присваивается случайный ключ random()^(1/вес),
+// берутся N треков с наибольшим ключом. Лайкнутые получают вес 3 (втрое
+// выше шанс попасть в подборку, но НЕ гарантированно и не блоком в
+// начале), дизлайкнутые исключены совсем, остальные — вес 1.
+function weightedRandomPick(tracks, count){
+  const scored = tracks.map(t=>{
+    const st = getTrackLikeStateSync(t.id);
+    if(st===-1) return null; // дизлайкнутые в подборку не идут
+    const weight = st===1 ? 3 : 1;
+    return { t, key: Math.random() ** (1/weight) };
+  }).filter(Boolean);
+  scored.sort((a,b)=>b.key-a.key);
+  return scored.slice(0,count).map(s=>s.t);
+}
+
 async function playRandomMix(){
   const btn=document.getElementById('musicRandomMixBtn');
   const oldHtml=btn?btn.innerHTML:null;
@@ -1638,26 +1932,23 @@ async function playRandomMix(){
   try{
     const all=await buildAllTracks();
     if(!all.length){alert('Треков нет — подождите загрузку с сервера.');return;}
- 
-    const liked=[],disliked=[],neutral=[];
-    for(const t of all){
-      const st=getTrackLikeStateSync(t.id);
-      if(st===1)liked.push(t);
-      else if(st===-1)disliked.push(t);
-      else neutral.push(t);
-    }
- 
+
     const RANDOM_MIX_LIMIT=50;
-    const mixed=[...fisherYates(liked),...fisherYates(neutral),...fisherYates(disliked)];
-    const limited=mixed.slice(0,RANDOM_MIX_LIMIT);
- 
+    // ИСПРАВЛЕНИЕ: раньше это была не столько "случайная", сколько
+    // "сначала все лайки одним блоком" подборка — если лайкнутых треков
+    // было много, вся подборка целиком состояла из них, и та же самая
+    // при каждом нажатии. Теперь — настоящая взвешенная случайная выборка,
+    // каждый вызов даёт новый состав.
+    const limited=weightedRandomPick(all,RANDOM_MIX_LIMIT);
+    const likedCount=limited.filter(t=>getTrackLikeStateSync(t.id)===1).length;
+
     const ids=limited.map(t=>t.id);
     MP.queue=ids;
     MP.shuffle=true;
     MP.shuffled=ids;
     document.getElementById('mShuf').classList.add('active');
     MP.queueIdx=0;
-    showTP('Случайная подборка',`${limited.length} треков${liked.length?' • лайки в приоритете':''}`,limited);
+    showTP('Случайная подборка',`${limited.length} треков${likedCount?' • лайки в приоритете':''}`,limited,playRandomMix);
     openTrackPanelIfLoaded();
     await mPlay(ids[0]);
   } finally {
@@ -1677,6 +1968,7 @@ async function renderMusicPage(mode='artists', artistFilter=null, albumFilter=nu
     MS.mode = mode;
     MS.artist = artistFilter;
     MS.album = albumFilter;
+    if (mode !== 'artist_page') setArtistUrl(null); // ДОБАВЛЕНО: очищаем ссылку вне страницы исполнителя
   }
   const grid=document.getElementById('musicGrid');grid.innerHTML='';
   updateBreadcrumb(mode,artistFilter,albumFilter);
@@ -1685,7 +1977,7 @@ async function renderMusicPage(mode='artists', artistFilter=null, albumFilter=nu
   if (myGen !== musicRenderGen) return;
  
   if(!all.length){grid.innerHTML=`<div class="music-empty"><h3>Треков нет</h3><p>Подключите папку с музыкой</p></div>`;MP.queue=[];MP.shuffled=[];return;}
-  if(query){const q=query.toLowerCase();const f=all.filter(t=>(t.title&&t.title.toLowerCase().includes(q))||(t.artist&&t.artist.toLowerCase().includes(q))||(t.album&&t.album.toLowerCase().includes(q))||t.name.toLowerCase().includes(q));renderTracks(f.sort((a,b)=>b.dateAdded-a.dateAdded),grid);return;}
+  if(query){const f=all.filter(t=>matchesQuery([t.title,t.artist,t.album,t.name].filter(Boolean).join(' '),query));renderTracks(f.sort((a,b)=>b.dateAdded-a.dateAdded),grid);return;}
   if(mode==='artists'){
     document.getElementById('musicPageTitle').textContent='Музыка';
     const am=new Map();
@@ -1748,8 +2040,9 @@ async function renderMusicPage(mode='artists', artistFilter=null, albumFilter=nu
 function initTP(){document.getElementById('trackPanelTab').onclick=toggleTP;}
 function toggleTP(){const p=document.getElementById('trackPanel');if(!p.classList.contains('show'))return;tpVisible=!tpVisible;p.classList.toggle('collapsed',!tpVisible);}
 
-function showTP(artist,album,tracks){
+function showTP(artist,album,tracks,onReshuffle){
   tpAlbum = (artist||'')+'|' +(album||'');
+  tpIsGeneratedMix = !!onReshuffle; // ДОБАВЛЕНО: см. фикс в updateBar()
   const p=document.getElementById('trackPanel');const inner=document.getElementById('trackPanelInner');
 
   // 1. Ищем анимацию по названию АЛЬБОМА (не по текущему треку)
@@ -1790,7 +2083,19 @@ function showTP(artist,album,tracks){
   cw.innerHTML=coverHtml;
   inner.appendChild(cw);
 
-  const meta=document.createElement('div');meta.innerHTML=`<div class="tp-title">${album}</div><div class="tp-artist">${artist}</div>`;inner.appendChild(meta);
+  const meta=document.createElement('div');meta.innerHTML=`<div class="tp-title">${album}</div><div class="tp-artist">${artist}</div>`;
+  // ДОБАВЛЕНО: кнопка "Новая подборка" — только когда панель открыта из
+  // рандомайзера (передан onReshuffle), в остальных случаях (альбом,
+  // исполнитель) её нет и быть не должно.
+  if(onReshuffle){
+    const rb=document.createElement('button');
+    rb.innerHTML=ICONS.shuffle+' <span>Новая подборка</span>';
+    rb.style.display='inline-flex';rb.style.alignItems='center';rb.style.gap='6px';
+    rb.style.cssText='margin-top:8px;padding:6px 12px;border-radius:8px;border:1px solid var(--b);background:#1e1e1e;color:#eee;font-size:12px;cursor:pointer;';
+    rb.onclick=onReshuffle;
+    meta.appendChild(rb);
+  }
+  inner.appendChild(meta);
   const div=document.createElement('div');div.style.cssText='height:1px;background:var(--b);margin:10px 0';inner.appendChild(div);
   const list=document.createElement('div');list.id='tpTrackList';
   
@@ -1802,7 +2107,7 @@ function showTP(artist,album,tracks){
     item.className='tp-track'+(MP.trackId===t.id?' playing':'')+(getTrackLikeStateSync(t.id)===1?' liked':'');
     item.dataset.tid=t.id;
     const etn=effectiveTrackNumber(t);
-    item.innerHTML=`<span class="tp-track-num">${etn<999999?etn:'—'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title||t.name)}</span>`;
+    item.innerHTML=`<span class="tp-track-num">${etn<999999?etn:'—'}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(t.title||t.name)}</span><button class="tp-playlist-btn" title="Добавить в плейлист">${ICONS.playlist}</button>`;
     
     // Устанавливаем очередь ТОЛЬКО при клике на трек
     item.onclick = () => {
@@ -1814,7 +2119,17 @@ function showTP(artist,album,tracks){
       if (MP.queueIdx === -1) MP.queueIdx = 0;
       mPlay(t.id);
     };
-    
+    item.querySelector('.tp-playlist-btn').addEventListener('click', async e=>{
+      e.stopPropagation();
+      // ИСПРАВЛЕНИЕ: e.currentTarget обнуляется браузером сразу после
+      // синхронной фазы обработки события — после await он уже null.
+      // Из-за этого openPlaylistPicker падал (getBoundingClientRect на
+      // null), попап никогда не открывался, и трек нельзя было добавить.
+      const btn=e.currentTarget;
+      const track=await resolveTrackObj(t.id);
+      openPlaylistPicker(track,btn);
+    });
+
     list.appendChild(item);
   });
   inner.appendChild(list);
@@ -1828,11 +2143,13 @@ function showAlbum(artist,album,tracks){
   showTP(artist,album,sorted);
 }
 
-function updateBreadcrumb(mode,artist,album){
+function updateBreadcrumb(mode,artist,album,playlistName){
   const nav=document.getElementById('musicNav');nav.innerHTML='';
   const add=(l,fn)=>{const s=document.createElement('span');s.className='crumb';s.textContent=l;if(fn)s.onclick=fn;nav.appendChild(s);};
   const sep=()=>{const s=document.createElement('span');s.className='sep';s.textContent=' › ';nav.appendChild(s);};
   if(mode==='artists')return;
+  if(mode==='playlists')return;
+  if(mode==='playlist_detail'){add('Плейлисты',()=>renderPlaylistsPage());sep();const s=document.createElement('span');s.textContent=playlistName||'';nav.appendChild(s);return;}
   add('Исполнители',()=>renderMusicPage('artists'));sep();
   if(mode==='albums'&&artist){const s=document.createElement('span');s.textContent=artist;nav.appendChild(s);}
   if(mode==='tracks'&&artist&&album){add(artist,()=>renderMusicPage('albums',artist));sep();const s=document.createElement('span');s.textContent=album;nav.appendChild(s);}
@@ -1848,9 +2165,135 @@ function getArtistCoverUrl(name,type='profile'){
   return `${COVERS_BASE}/${encodeURIComponent(name)}_${type}.jpg?_rot=${bannerBust()}`;
 }
 
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: страницы плейлистов — список плейлистов и просмотр одного.
+// ══════════════════════════════════════════════════════════════
+async function renderPlaylistsPage(){
+  const grid=document.getElementById('musicGrid');grid.innerHTML='';
+  MS.mode='playlists';MS.artist=null;MS.album=null;
+  setArtistUrl(null); // ДОБАВЛЕНО: плейлисты — не страница исполнителя
+  updateBreadcrumb('playlists');
+  document.getElementById('musicPageTitle').textContent='Плейлисты';
+
+  await hydratePlaylistsFromAccount();
+  const wrap=document.createElement('div');
+  wrap.style.cssText='display:flex;flex-wrap:wrap;gap:16px;';
+
+  const createCard=document.createElement('div');
+  createCard.className='artist-card';createCard.style.cursor='pointer';
+  createCard.style.cssText='cursor:pointer;';
+  createCard.innerHTML=`<div class="artist-avatar" style="display:flex;align-items:center;justify-content:center;background:#1a1a1a;color:var(--a);border:2px dashed #333;"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div><div class="artist-name">Новый плейлист</div>`;
+  createCard.onclick=async()=>{
+    const name=await askTextModal('Название плейлиста','','Создать');
+    if(!name)return;
+    const pl=await createPlaylistOnAccount(name);
+    if(pl)renderPlaylistsPage();
+  };
+  wrap.appendChild(createCard);
+
+  for(const id of Object.keys(playlistsCache)){
+    const pl=playlistsCache[id];
+    const card=document.createElement('div');
+    card.className='artist-card';card.style.cursor='pointer';
+    card.innerHTML=`<div class="artist-avatar" style="display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#1a1a2a,#242438);color:var(--a)"><svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/><path d="M12 12H3M16 6H3M12 18H3"/></svg></div><div class="artist-name">${esc(pl.name)}</div><div class="artist-count">${pl.trackIds.length} тр.</div>`;
+    card.onclick=async()=>{const all=await buildAllTracks();renderPlaylistDetail(id,all);};
+    wrap.appendChild(card);
+  }
+  grid.appendChild(wrap);
+}
+
+async function renderPlaylistDetail(playlistId,allTracks){
+  const pl=playlistsCache[playlistId];
+  if(!pl){renderPlaylistsPage();return;}
+  const grid=document.getElementById('musicGrid');grid.innerHTML='';
+  MS.mode='playlist_detail';MS.artist=null;MS.album=null;MS.playlistId=playlistId;
+  updateBreadcrumb('playlist_detail',null,null,pl.name);
+  document.getElementById('musicPageTitle').textContent=pl.name;
+
+  const tracks=pl.trackIds.map(id=>allTracks.find(t=>t.id===id)).filter(Boolean);
+
+  const header=document.createElement('div');
+  header.style.cssText='padding:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;';
+  const mkBtn=(html,onClick)=>{const b=document.createElement('button');b.innerHTML=html;b.style.cssText='display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:8px;border:1px solid var(--b);background:#1e1e1e;color:#eee;font-size:13px;cursor:pointer;';b.onclick=onClick;return b;};
+
+  header.appendChild(mkBtn(`${ICONS.play} <span>Слушать</span>`,()=>{
+    if(!tracks.length)return;
+    MP.queue=tracks.map(t=>t.id);MP.shuffle=false;MP.queueIdx=0;
+    mPlay(tracks[0].id);
+  }));
+  header.appendChild(mkBtn('<span>Переименовать</span>',async()=>{
+    const name=await askTextModal('Новое название плейлиста',pl.name,'Сохранить');
+    if(!name)return;
+    if(await renamePlaylistOnAccount(playlistId,name))renderPlaylistDetail(playlistId,allTracks);
+  }));
+  header.appendChild(mkBtn(`${ICONS.close} <span>Удалить плейлист</span>`,async()=>{
+    if(!confirm(`Удалить плейлист «${pl.name}»?`))return;
+    if(await deletePlaylistOnAccount(playlistId))renderPlaylistsPage();
+  }));
+
+  const listContainer=document.createElement('div');
+  grid.append(header,listContainer);
+  if(!tracks.length){
+    listContainer.innerHTML='<div class="music-empty"><h3>В плейлисте пока нет треков</h3><p style="color:var(--t2);font-size:13px">Добавляйте треки кнопкой со значком плейлиста на карточке трека.</p></div>';
+  }else{
+    renderTracks(tracks,listContainer);
+  }
+}
+
+// ДОБАВЛЕНО: попап выбора/создания плейлиста — открывается с кнопки
+// "добавить в плейлист" на карточке трека.
+async function openPlaylistPicker(track,anchorEl){
+  document.querySelectorAll('.playlist-picker').forEach(p=>p.remove());
+  await hydratePlaylistsFromAccount();
+
+  const pop=document.createElement('div');
+  pop.className='playlist-picker';
+  pop.style.cssText='position:fixed;z-index:99997;background:#1a1a1a;border:1px solid var(--b);border-radius:10px;padding:8px;min-width:200px;max-height:280px;overflow-y:auto;box-shadow:0 10px 30px rgba(0,0,0,.6);';
+  const rect=anchorEl.getBoundingClientRect();
+  pop.style.top=Math.min(rect.bottom+6,window.innerHeight-300)+'px';
+  pop.style.left=Math.min(rect.left,window.innerWidth-220)+'px';
+
+  const ids=Object.keys(playlistsCache);
+  if(!ids.length){
+    pop.innerHTML='<div style="padding:8px;color:var(--t2);font-size:13px">Плейлистов пока нет</div>';
+  }else{
+    for(const id of ids){
+      const pl=playlistsCache[id];
+      const inIt=pl.trackIds.includes(track.id);
+      const row=document.createElement('div');
+      row.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;font-size:13px;';
+      row.onmouseenter=()=>row.style.background='#252525';
+      row.onmouseleave=()=>row.style.background='transparent';
+      row.innerHTML=`<span style="width:16px;height:16px;border-radius:4px;border:1px solid var(--b);display:flex;align-items:center;justify-content:center;background:${inIt?'var(--a)':'transparent'};color:#000">${inIt?ICONS.check:''}</span><span style="flex:1;color:#eee">${esc(pl.name)}</span>`;
+      row.onclick=async()=>{
+        await togglePlaylistTrack(id,track.id,!inIt);
+        openPlaylistPicker(track,anchorEl); // перерисовать с обновлённым состоянием
+      };
+      pop.appendChild(row);
+    }
+  }
+  const newRow=document.createElement('div');
+  newRow.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;cursor:pointer;font-size:13px;color:var(--a);border-top:1px solid var(--b);margin-top:4px;padding-top:10px;';
+  newRow.innerHTML=`${ICONS.plus} <span>Новый плейлист</span>`;
+  newRow.onclick=async()=>{
+    const name=await askTextModal('Название плейлиста','','Создать');
+    if(!name)return;
+    const pl=await createPlaylistOnAccount(name);
+    if(pl){await togglePlaylistTrack(pl.id,track.id,true);openPlaylistPicker(track,anchorEl);}
+  };
+  pop.appendChild(newRow);
+
+  document.body.appendChild(pop);
+  setTimeout(()=>{
+    const closeOnOutside=(e)=>{if(!pop.contains(e.target)){pop.remove();document.removeEventListener('click',closeOnOutside);}};
+    document.addEventListener('click',closeOnOutside);
+  },0);
+}
+
 async function renderArtistPage(artistName,allTracks){
   const grid=document.getElementById('musicGrid');grid.innerHTML='';
   MS.mode='artist_page';MS.artist=artistName;MS.album=null;
+  setArtistUrl(artistName); // ДОБАВЛЕНО: своя ссылка на страницу исполнителя
   updateBreadcrumb('artist_page',artistName,null);
   document.getElementById('musicPageTitle').textContent=artistName;
  
@@ -1950,7 +2393,8 @@ function renderTracks(tracks,container){
     const num=etn<999999?`${etn}. `:'';
     const likeState=getTrackLikeStateSync(t.id);
     const likeBtnHtml=`<button class="mc-like-btn${likeState===1?' liked':''}${likeState===-1?' disliked':''}" data-id="${t.id}" title="Нравится">${likeState===1?ICONS.likeFilled:(likeState===-1?ICONS.dislikeFilled:ICONS.like)}</button>`;
-    card.innerHTML=`<div class="mc-art">${artHtml}<div class="mc-play-ov"><span>${ICONS[isP?'pause':'play']}</span></div>${likeBtnHtml}</div><div class="mc-info"><div class="mc-title">${num}${esc(t.title||t.name)}</div><div class="mc-artist">${esc(t.artist||t.album||'—')}</div></div>`;
+    const plBtnHtml=`<button class="mc-playlist-btn" data-id="${t.id}" title="Добавить в плейлист">${ICONS.playlist}</button>`;
+    card.innerHTML=`<div class="mc-art">${artHtml}<div class="mc-play-ov"><span>${ICONS[isP?'pause':'play']}</span></div>${likeBtnHtml}${plBtnHtml}</div><div class="mc-info"><div class="mc-title">${num}${esc(t.title||t.name)}</div><div class="mc-artist">${esc(t.artist||t.album||'—')}</div></div>`;
     
     // Устанавливаем очередь ТОЛЬКО при клике на трек
     card.onclick = () => {
@@ -1982,6 +2426,12 @@ function renderTracks(tracks,container){
       await setTrackLikeState(track,next);
       refreshTrackCardLikeUI(t.id);
       if(MP.trackId===t.id)updateLikeButtons(track);
+    });
+    card.querySelector('.mc-playlist-btn').addEventListener('click', async e=>{
+      e.stopPropagation();
+      const btn=e.currentTarget; // ИСПРАВЛЕНИЕ: см. комментарий у tp-playlist-btn выше
+      const track=await resolveTrackObj(t.id);
+      openPlaylistPicker(track,btn);
     });
     container.appendChild(card);
   }
@@ -2147,6 +2597,12 @@ const useLocalFolders = false;
 const serverVideoMap = new Map();
 function detectServerOrientation(streamUrl, timeoutMs = 8000) {
   return new Promise(resolve => {
+    // ДОБАВЛЕНО: если streamUrl вообще отсутствует/пуст — не пытаемся его
+    // проигрывать. Раньше при отсутствующем streamUrl браузер получал
+    // v.src = undefined/пустая строка и ругался в консоль "Некорректный
+    // URI. Не удалось загрузить медиаресурс." — это внутреннее сообщение
+    // движка, JS-обработчиком onerror оно не гасится.
+    if (!streamUrl || typeof streamUrl !== 'string') { resolve(null); return; }
     const v = document.createElement('video');
     v.preload = 'metadata';
     v.muted = true;
@@ -2283,6 +2739,506 @@ window.addEventListener('error', e => console.warn('[неважная ошибк
 window.addEventListener('unhandledrejection', e => console.warn('[неважная ошибка promise]', e.reason && e.reason.message || e.reason));
 
 // ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: фикс CSS для фуллскрина.
+//
+// Диагноз: в index.html (инлайн <style>, НЕ в style.css — консольная
+// ошибка "localhost:3000:67:5" указывала именно на встроенный тег)
+// есть правила ".pb:-webkit-full-screen{...}" — псевдокласс, которого
+// не существует в Firefox и других стандартных браузерах. Когда браузер
+// не понимает селектор, ВСЁ правило целиком отбрасывается ("Rule set
+// ignored due to bad selector") — то есть на Firefox контейнер плеера
+// в полноэкранном режиме вообще не растягивался на весь экран. Правим
+// добавлением современных ":fullscreen"-правил рядом (по условию не
+// трогаем index.html/style.css напрямую). Каждый селектор — ОТДЕЛЬНОЕ
+// правило, не через запятую, — иначе один неподдерживаемый селектор в
+// списке через запятую точно так же обнулит все остальные (это и была
+// исходная ошибка).
+// ══════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: полноэкранная бесконечная лента шортсов (как в ТТ).
+//
+// Раньше "Шортсы" — это была та же самая сетка карточек, что и на
+// главной, просто отфильтрованная по вертикальной ориентации; клик по
+// карточке открывал обычный одиночный плеер. Никакого свайпа/ленты не
+// было вообще. Теперь это полноэкранный вертикальный скролл с нативным
+// scroll-snap (та же плавность и инерция, что у нативного свайпа — без
+// самодельной обработки touch-жестов) и автовоспроизведением ровно того
+// видео, что сейчас в кадре.
+// ══════════════════════════════════════════════════════════════
+let shortsPool=[];
+let shortsPoolIdx=0;
+let shortsObserver=null;
+// ДОБАВЛЕНО: история уже показанных id в текущей сессии — не даём ленте
+// повторяться, пока пул не закончится по-настоящему.
+let shortsShownHistory=[];
+
+async function buildShortsPool(preferredFirstId){
+  const local=await dbAll('videos');
+  const server=[...serverVideoMap.values()];
+  let list=[...local,...server];
+  await ensureServerOrientations(list);
+  list=list.filter(v=>v.vertical);
+  list=fisherYates(list);
+  // ДОБАВЛЕНО: если открыли по прямой ссылке на конкретный шортс — он
+  // должен быть первым в ленте, а не случайным.
+  if(preferredFirstId){
+    const idx=list.findIndex(v=>v.id===preferredFirstId);
+    if(idx>0){const [item]=list.splice(idx,1);list.unshift(item);}
+  }
+  return list;
+}
+
+async function resolveShortSrc(v){
+  if(v.isServer)return v.streamUrl; // уже абсолютный URL (SERVER_API + ...)
+  const res=VS.load(v.id);
+  return res?res.url:null;
+}
+
+function shortsCssOnce(){
+  if(document.getElementById('shortsFeedStyle'))return;
+  const style=document.createElement('style');
+  style.id='shortsFeedStyle';
+  style.textContent=`
+    #shortsFeed{position:fixed;inset:0;z-index:99990;background:#000;
+      overflow-y:scroll;scroll-snap-type:y mandatory;scrollbar-width:none;}
+    #shortsFeed::-webkit-scrollbar{display:none;}
+    #shortsFeed .sf-slide{position:relative;width:100%;height:100vh;height:100dvh;
+      scroll-snap-align:start;scroll-snap-stop:always;display:flex;align-items:center;justify-content:center;
+      background:#000;overflow:hidden;}
+    #shortsFeed .sf-slide video{width:100%;height:100%;object-fit:contain;background:#000;}
+    #shortsFeed .sf-progress{position:absolute;top:0;left:0;right:0;height:3px;background:rgba(255,255,255,.2);}
+    #shortsFeed .sf-progress-fill{height:100%;width:0;background:#fff;transition:width .1s linear;}
+    #shortsFeed .sf-cap{position:absolute;left:14px;right:70px;bottom:calc(24px + env(safe-area-inset-bottom,0px));
+      color:#fff;font-size:14px;font-weight:500;text-shadow:0 1px 4px rgba(0,0,0,.8);pointer-events:none;}
+    #shortsFeed .sf-actions{position:absolute;right:12px;bottom:calc(24px + env(safe-area-inset-bottom,0px));
+      display:flex;flex-direction:column;gap:16px;align-items:center;}
+    #shortsFeed .sf-actions button{width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;
+      display:flex;align-items:center;justify-content:center;border:none;backdrop-filter:blur(6px);}
+    #shortsFeed .sf-close{position:fixed;top:calc(14px + env(safe-area-inset-top,0px));right:14px;z-index:99991;
+      width:36px;height:36px;border-radius:50%;background:rgba(0,0,0,.5);color:#fff;
+      display:flex;align-items:center;justify-content:center;font-size:18px;border:1px solid rgba(255,255,255,.25);}
+    #shortsFeed .sf-empty{color:#888;text-align:center;padding:40px;}
+
+    /* ДОБАВЛЕНО: панель комментариев — выезжает СНИЗУ и занимает МЕНЬШЕ
+       половины экрана, чтобы видео оставалось видно и слышно поверх неё —
+       это и есть "эргономично", а не модалка на весь экран. */
+    #shortsCommentsPanel{position:fixed;left:0;right:0;bottom:0;z-index:99992;
+      max-height:48vh;background:#16161c;border-radius:16px 16px 0 0;
+      display:flex;flex-direction:column;transform:translateY(100%);
+      transition:transform .25s cubic-bezier(.2,.8,.2,1);
+      padding-bottom:env(safe-area-inset-bottom,0px);}
+    #shortsCommentsPanel.open{transform:translateY(0);}
+    #shortsCommentsPanel .sfc-handle{width:36px;height:4px;border-radius:2px;background:#444;margin:10px auto 4px;}
+    #shortsCommentsPanel .sfc-header{display:flex;align-items:center;justify-content:space-between;
+      padding:6px 16px 10px;font-size:14px;font-weight:600;color:#eee;border-bottom:1px solid #262626;}
+    #shortsCommentsPanel .sfc-header button{background:transparent;border:none;color:#999;width:28px;height:28px;
+      display:flex;align-items:center;justify-content:center;border-radius:50%;}
+    #shortsCommentsPanel .sfc-list{overflow-y:auto;padding:10px 16px;flex:1;}
+    #shortsCommentsPanel .sfc-input-row{display:flex;gap:8px;padding:10px 16px;border-top:1px solid #262626;}
+    #shortsCommentsPanel .sfc-input-row input{flex:1;background:#0f0f13;border:1px solid #2a2a30;border-radius:20px;
+      padding:9px 14px;color:#eee;font-size:13px;outline:0;}
+    #shortsCommentsPanel .sfc-input-row button{width:36px;height:36px;border-radius:50%;background:var(--a);
+      color:#000;border:none;display:flex;align-items:center;justify-content:center;flex-shrink:0;}
+  `;
+  document.head.appendChild(style);
+}
+
+function makeShortSlide(v,url){
+  const slide=document.createElement('div');
+  slide.className='sf-slide';
+  slide.innerHTML=`
+    <video src="${url}" playsinline loop preload="auto"></video>
+    <div class="sf-progress"><div class="sf-progress-fill"></div></div>
+    <div class="sf-cap">${esc(v.name||'')}</div>
+    <div class="sf-actions">
+      <button class="sf-cmt-btn" title="Комментарии">${ICONS.comment}</button>
+      <button class="sf-mute">${ICONS.volumeOn}</button>
+    </div>
+  `;
+  const vid=slide.querySelector('video');
+  const muteBtn=slide.querySelector('.sf-mute');
+  const fill=slide.querySelector('.sf-progress-fill');
+  muteBtn.onclick=(e)=>{e.stopPropagation();vid.muted=!vid.muted;};
+  // ИСПРАВЛЕНИЕ: "теряется звук, надо нажимать дважды". Автовоспроизведение
+  // со звуком браузер часто блокирует (особенно для слайдов, подгруженных
+  // сами по себе при скролле, без прямого тапа пользователя) — код молча
+  // откатывался на vid.muted=true (см. ниже, catch у play()), но иконка
+  // кнопки при этом не обновлялась и продолжала показывать "звук включён".
+  // Слушаем 'volumechange' — событие срабатывает при ЛЮБОМ изменении
+  // vid.muted, откуда бы оно ни пришло, и держим иконку синхронной всегда.
+  vid.addEventListener('volumechange',()=>{muteBtn.innerHTML=vid.muted?ICONS.volumeOff:ICONS.volumeOn;});
+  slide.dataset.videoName=v.name||'';
+  slide.dataset.videoId=v.id;
+  slide.querySelector('.sf-cmt-btn').onclick=(e)=>{e.stopPropagation();openShortsComments(v.id);};
+
+  vid.addEventListener('timeupdate',()=>{
+    if(vid.duration)fill.style.width=(vid.currentTime/vid.duration*100)+'%';
+  });
+  // ДОБАВЛЕНО: "в случае ошибки кодировки бросает в начало" — раньше
+  // ошибка декодирования просто зависала без реакции. Теперь при ошибке
+  // тихо пропускаем это видео и сразу скроллим к следующему слайду, а не
+  // оставляем ленту в непонятном состоянии.
+  vid.addEventListener('error',()=>{
+    console.warn('[шортсы] ошибка воспроизведения, пропускаем:',v.name);
+    const next=slide.nextElementSibling;
+    if(next)next.scrollIntoView({behavior:'smooth'});
+  });
+  return slide;
+}
+
+function nextShortsVideo(){
+  if(shortsPool.length===0)return null;
+  if(shortsPoolIdx>=shortsPool.length){
+    // Пул закончился — тасуем заново, но следим, чтобы первым не оказалось
+    // то же самое видео, что было показано последним (иначе — заметный
+    // повтор подряд на стыке кругов).
+    const lastId=shortsShownHistory[shortsShownHistory.length-1];
+    shortsPool=fisherYates(shortsPool);
+    if(shortsPool.length>1&&shortsPool[0].id===lastId){
+      [shortsPool[0],shortsPool[1]]=[shortsPool[1],shortsPool[0]];
+    }
+    shortsPoolIdx=0;
+  }
+  const v=shortsPool[shortsPoolIdx++];
+  shortsShownHistory.push(v.id);
+  return v;
+}
+
+async function appendShortsSlides(container,count){
+  for(let i=0;i<count;i++){
+    const v=nextShortsVideo();
+    if(!v)return;
+    const url=await resolveShortSrc(v);
+    if(!url)continue;
+    const slide=makeShortSlide(v,url);
+    container.appendChild(slide);
+    shortsObserver.observe(slide);
+  }
+}
+
+async function openShortsFeed(preferredFirstId){
+  shortsCssOnce();
+  document.getElementById('mainC').style.display='none';
+  document.getElementById('musicPage').classList.remove('on');
+  document.getElementById('dlPage').classList.remove('on');
+  document.getElementById('vp').classList.remove('on');
+  // ДОБАВЛЕНО: лента шортсов теперь полноценное состояние страницы
+  // (curPage='shorts'), а не просто наложенный поверх всего оверлей —
+  // остальной код приложения (подсветка сайдбара, синхронизация с мобильной
+  // нижней навигацией) видит её как настоящую страницу.
+  curPage='shorts';
+  // ИСПРАВЛЕНИЕ: "название теряется под нижним баром на мобиле" —
+  // #mobileBottomNav рисуется ПОВЕРХ ленты шортсов (z-index 99998 против
+  // 99990 у самой ленты), перекрывая подпись снизу экрана. У полноэкранной
+  // ленты и так есть своя кнопка закрытия — нижняя навигация тут просто не
+  // нужна, прячем её на время просмотра.
+  const mobileNav=document.getElementById('mobileBottomNav');
+  if(mobileNav)mobileNav.style.display='none';
+
+  let feed=document.getElementById('shortsFeed');
+  if(feed)feed.remove();
+  feed=document.createElement('div');
+  feed.id='shortsFeed';
+  feed.innerHTML=`<button class="sf-close">${ICONS.close}</button>`;
+  document.body.appendChild(feed);
+  feed.querySelector('.sf-close').onclick=()=>{
+    feed.querySelectorAll('video').forEach(v=>{try{v.pause();}catch(e){}});
+    feed.remove();
+    setShortUrl(null);
+    if(mobileNav)mobileNav.style.display='';
+    document.querySelector('[data-p="home"]')?.click();
+  };
+
+  shortsShownHistory=[];
+  shortsPool=await buildShortsPool(preferredFirstId);
+  shortsPoolIdx=0;
+  if(!shortsPool.length){
+    feed.insertAdjacentHTML('beforeend','<div class="sf-empty">Вертикальных видео пока нет</div>');
+    return;
+  }
+
+  if(shortsObserver)shortsObserver.disconnect();
+  shortsObserver=new IntersectionObserver(entries=>{
+    entries.forEach(entry=>{
+      const vid=entry.target.querySelector('video');
+      if(!vid)return;
+      if(entry.isIntersecting&&entry.intersectionRatio>0.6){
+        vid.play().catch(()=>{vid.muted=true;vid.play().catch(()=>{});});
+        updateMediaSession({title:entry.target.dataset.videoName,artist:'Owntube — Шортсы',coverUrl:null});
+        setShortUrl(entry.target.dataset.videoId); // ДОБАВЛЕНО: своя ссылка на активный шортс
+        // Бесконечная подгрузка: почти доскроллили до конца — добавляем ещё
+        const slides=[...feed.querySelectorAll('.sf-slide')];
+        if(slides.indexOf(entry.target)>=slides.length-2){appendShortsSlides(feed,3);}
+      }else{
+        vid.pause();
+        // ДОБАВЛЕНО: "при повторном просмотре должны начинаться с начала" —
+        // раньше слайд просто ставился на паузу и при возврате продолжал
+        // с той же позиции. Теперь сбрасываем на 0 при выходе из вида.
+        vid.currentTime=0;
+      }
+    });
+  },{root:feed,threshold:[0,0.6,1]});
+
+  await appendShortsSlides(feed,4);
+}
+
+// ДОБАВЛЕНО: у каждого шортса тоже своя ссылка — ?s=<id>, отдельный
+// параметр от обычных видео (?v=<id>), чтобы не путать один тип с другим.
+// ДОБАВЛЕНО: комментарии для шортсов — выезжающая снизу панель (не на весь
+// экран, чтобы видео оставалось видно и слышно) с тем же хранилищем
+// комментариев, что и у обычного видео (тот же id — те же комментарии).
+function openShortsComments(videoId){
+  document.getElementById('shortsCommentsPanel')?.remove();
+  const panel=document.createElement('div');
+  panel.id='shortsCommentsPanel';
+  panel.innerHTML=`
+    <div class="sfc-handle"></div>
+    <div class="sfc-header">Комментарии<button class="sfc-close">${ICONS.close}</button></div>
+    <div class="sfc-list" id="sfcList"></div>
+    <div class="sfc-input-row">
+      <input id="sfcIn" type="text" placeholder="Написать комментарий..." />
+      <button id="sfcSend">${ICONS.check}</button>
+    </div>
+  `;
+  document.getElementById('shortsFeed').appendChild(panel);
+  requestAnimationFrame(()=>panel.classList.add('open'));
+
+  const renderList=()=>{
+    const data=JSON.parse(localStorage.getItem('ot_cmt_'+videoId)||'[]');
+    document.getElementById('sfcList').innerHTML=data.length
+      ?data.map(x=>`<div class="cmt"><div class="cmt-av" style="background:${COLORS[Math.abs(hsh(x.user))%COLORS.length]}">${esc(x.user[0].toUpperCase())}</div><div class="cmt-body"><div class="cmt-hdr"><strong>${esc(x.user)}</strong><small>${new Date(x.date).toLocaleString('ru-RU')}</small></div><div class="cmt-txt">${esc(x.text)}</div></div></div>`).join('')
+      :'<p style="color:var(--t2);text-align:center;padding:20px">Пока нет комментариев</p>';
+  };
+  renderList();
+
+  const close=()=>{panel.classList.remove('open');setTimeout(()=>panel.remove(),250);};
+  panel.querySelector('.sfc-close').onclick=close;
+  panel.addEventListener('click',e=>{if(e.target===panel)close();});
+
+  const send=()=>{
+    const inp=document.getElementById('sfcIn');
+    const text=inp.value.trim();
+    if(!text)return;
+    const user=localStorage.getItem('owntube_username')||localStorage.getItem('ot_user')||'Аноним';
+    const cmts=JSON.parse(localStorage.getItem('ot_cmt_'+videoId)||'[]');
+    cmts.push({user,text,date:Date.now()});
+    localStorage.setItem('ot_cmt_'+videoId,JSON.stringify(cmts));
+    inp.value='';
+    renderList();
+  };
+  panel.querySelector('#sfcSend').onclick=send;
+  panel.querySelector('#sfcIn').addEventListener('keydown',e=>{if(e.key==='Enter')send();});
+}
+
+function setShortUrl(id){
+  try{
+    const url = id ? (location.pathname + '?s=' + encodeURIComponent(id)) : location.pathname;
+    if (location.pathname + location.search === url) return;
+    history.replaceState({ shortId: id || null }, '', url); // replaceState — не засоряем историю на каждом свайпе
+  }catch(e){console.warn('[url] не удалось обновить адрес шортса:',e.message);}
+}
+function getShortIdFromUrl(){
+  try{ return new URLSearchParams(location.search).get('s'); }catch(e){ return null; }
+}
+
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: мета-теги для режима "На экране Домой" (iOS).
+//
+// Сайты, которые реально держат музыку в фоне на iPhone (Spotify,
+// SoundCloud и т.п.), полагаются именно на это: если открыть их через
+// "Добавить на экран Домой", страница запускается в отдельном автономном
+// режиме (без интерфейса Safari) — и получает заметно больше свободы от
+// iOS для фонового аудио, чем обычная вкладка браузера. Safari считывает
+// текущее состояние <head>, включая теги, добавленные JS, в момент нажатия
+// "Добавить на экран Домой" — поэтому вставить их можно и отсюда, без
+// правки index.html.
+// ══════════════════════════════════════════════════════════════
+function applyIosHomeScreenMeta(){
+  if(document.querySelector('meta[name="apple-mobile-web-app-capable"]'))return;
+
+  // ИСПРАВЛЕНИЕ: viewport без viewport-fit=cover — env(safe-area-inset-*),
+  // которым посчитаны отступы под чёлку/индикатор Home по всему мобильному
+  // CSS в этом файле, БЕЗ ЭТОГО ФЛАГА ВСЕГДА РАВНЫ 0. Правим существующий
+  // <meta name="viewport"> через JS, раз сам index.html редактировать
+  // нельзя, а не создаём дублирующий тег.
+  const viewportMeta=document.querySelector('meta[name="viewport"]');
+  if(viewportMeta&&!viewportMeta.content.includes('viewport-fit')){
+    viewportMeta.content=viewportMeta.content+', viewport-fit=cover';
+  }
+
+  const tags=[
+    {name:'apple-mobile-web-app-capable',content:'yes'},
+    {name:'apple-mobile-web-app-status-bar-style',content:'black-translucent'},
+    {name:'apple-mobile-web-app-title',content:'Owntube'},
+    {name:'mobile-web-app-capable',content:'yes'}, // тот же смысл для Android/Chrome
+    {name:'theme-color',content:'#0b0b0e'},
+  ];
+  for(const t of tags){
+    const m=document.createElement('meta');
+    m.name=t.name;m.content=t.content;
+    document.head.appendChild(m);
+  }
+
+  // ДОБАВЛЕНО: иконка на экране "Домой" — SVG data URI, без отдельного
+  // файла картинки (тот же плей-треугольник, что и в окне входа).
+  const iconSvg=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">
+    <rect width="180" height="180" rx="40" fill="#0b0b0e"/>
+    <rect x="20" y="20" width="140" height="140" rx="28" fill="#00ff85"/>
+    <path d="M70 52v76l62-38z" fill="#0b0b0e"/>
+  </svg>`;
+  const iconUrl='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(iconSvg)));
+  const iconLink=document.createElement('link');
+  iconLink.rel='apple-touch-icon';
+  iconLink.href=iconUrl;
+  document.head.appendChild(iconLink);
+
+  // ДОБАВЛЕНО: настоящий Web App Manifest — через Blob-URL, без создания
+  // физического manifest.json на диске (index.html/новые файлы трогать
+  // нельзя). Safari/Chrome читают его точно так же, как обычный файл.
+  const manifest={
+    name:'Owntube',
+    short_name:'Owntube',
+    start_url:'./',
+    display:'standalone',
+    background_color:'#0b0b0e',
+    theme_color:'#0b0b0e',
+    icons:[{src:iconUrl,sizes:'180x180',type:'image/svg+xml'}],
+  };
+  const manifestBlob=new Blob([JSON.stringify(manifest)],{type:'application/json'});
+  const manifestLink=document.createElement('link');
+  manifestLink.rel='manifest';
+  manifestLink.href=URL.createObjectURL(manifestBlob);
+  document.head.appendChild(manifestLink);
+}
+
+// ДОБАВЛЕНО: кнопка "Плейлисты" рядом со "Случайная подборка" в шапке
+// музыкальной страницы — через JS, т.к. index.html редактировать нельзя.
+function injectPlaylistsNavButton(){
+  if(document.getElementById('musicPlaylistsBtn'))return;
+  const randomBtn=document.getElementById('musicRandomMixBtn');
+  if(!randomBtn)return;
+  const btn=document.createElement('button');
+  btn.id='musicPlaylistsBtn';
+  btn.className='music-connect-btn';
+  btn.title='Мои плейлисты';
+  btn.style.marginRight='8px';
+  btn.innerHTML=`${ICONS.playlist} <span>Плейлисты</span>`;
+  btn.onclick=()=>renderPlaylistsPage();
+  randomBtn.insertAdjacentElement('afterend',btn);
+}
+
+// ДОБАВЛЕНО: стили для кнопки "добавить в плейлист" на карточке трека —
+// не мог добавить правило в index.html напрямую, поэтому инжектирую тут.
+// Даю явный z-index выше, чем у кнопки лайка (z-index:2), чтобы точно
+// исключить проблемы с перехватом клика оверлеем воспроизведения, и тот
+// же hover-паттерн появления, что и у лайка (раньше кнопка была видна
+// всегда и выбивалась из общего стиля карточек — это и было "стрёмно").
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: своя модалка ввода текста вместо нативного prompt() —
+// раньше выбор названия плейлиста выглядел как системное окно браузера/
+// уведомление сервера, а не часть интерфейса сайта.
+// ══════════════════════════════════════════════════════════════
+function askTextModal(title,defaultValue,submitLabel){
+  return new Promise(resolve=>{
+    if(document.getElementById('askTextOverlay'))document.getElementById('askTextOverlay').remove();
+    const overlay=document.createElement('div');
+    overlay.id='askTextOverlay';
+    overlay.style.cssText='position:fixed;inset:0;z-index:999995;background:rgba(8,8,10,.7);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;font-family:-apple-system,"Segoe UI",Roboto,Arial,sans-serif;opacity:0;transition:opacity .2s ease;';
+    overlay.innerHTML=`
+      <div style="width:320px;max-width:90vw;padding:24px;border-radius:14px;background:#16161c;border:1px solid rgba(0,255,133,.18);box-shadow:0 20px 60px rgba(0,0,0,.55);">
+        <div style="font-size:15px;font-weight:600;color:#eee;margin-bottom:14px;">${esc(title)}</div>
+        <input id="askTextInput" type="text" value="${esc(defaultValue||'')}" style="width:100%;box-sizing:border-box;padding:11px 13px;border-radius:9px;border:1px solid #2a2a30;background:#0f0f13;color:#eee;font-size:14px;outline:0;margin-bottom:14px;">
+        <div style="display:flex;gap:8px;">
+          <button id="askTextCancel" style="flex:1;padding:10px;border-radius:9px;border:1px solid #2a2a30;background:transparent;color:#aaa;font-size:13px;cursor:pointer;">Отмена</button>
+          <button id="askTextOk" style="flex:1;padding:10px;border-radius:9px;border:none;background:#00ff85;color:#000;font-weight:700;font-size:13px;cursor:pointer;">${esc(submitLabel||'Готово')}</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    requestAnimationFrame(()=>overlay.style.opacity='1');
+    const input=overlay.querySelector('#askTextInput');
+    input.focus();input.select();
+    const close=(val)=>{overlay.style.opacity='0';setTimeout(()=>overlay.remove(),150);resolve(val);};
+    overlay.querySelector('#askTextCancel').onclick=()=>close(null);
+    overlay.querySelector('#askTextOk').onclick=()=>close(input.value.trim()||null);
+    input.addEventListener('keydown',e=>{
+      if(e.key==='Enter')close(input.value.trim()||null);
+      if(e.key==='Escape')close(null);
+    });
+    overlay.addEventListener('click',e=>{if(e.target===overlay)close(null);});
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: заметный баннер-ссылка на ленту шортсов над сеткой видео на
+// главной. Раньше единственный вход в вертикальную ленту — маленькая
+// иконка в сайдбаре среди прочих ("еле пробился до ленточного просмотра").
+// Теперь разделение на горизонтальные/вертикальные видео видно сразу на
+// главной странице, а не спрятано.
+// ══════════════════════════════════════════════════════════════
+function injectShortsPromoBanner(){
+  const vg=document.getElementById('vg');
+  if(!vg||document.getElementById('shortsPromoBanner'))return;
+  const banner=document.createElement('div');
+  banner.id='shortsPromoBanner';
+  banner.style.cssText='display:none;align-items:center;gap:10px;padding:12px 16px;margin:0 0 12px;border-radius:12px;background:linear-gradient(135deg,#1a1a2a,#241a30);border:1px solid #333;cursor:pointer;';
+  banner.innerHTML=`
+    <div style="width:34px;height:34px;border-radius:9px;background:#2a1a0a;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ff6b35" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/></svg>
+    </div>
+    <div style="flex:1;min-width:0;">
+      <div style="font-size:14px;font-weight:600;color:#eee;">Вертикальные видео — отдельно</div>
+      <div style="font-size:12px;color:var(--t2);">Здесь только горизонтальные. Для вертикальных — бесконечная лента</div>
+    </div>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#888" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+  `;
+  banner.onclick=()=>document.querySelector('.si[data-p="vertical"]')?.click();
+  vg.parentElement.insertBefore(banner,vg);
+}
+// Показываем баннер, только когда реально смотрим "Главная" со всеми
+// видео (не в поиске, не на других страницах) — вызывается из renderPage().
+function updateShortsPromoBannerVisibility(){
+  const b=document.getElementById('shortsPromoBanner');
+  if(b)b.style.display=(curPage==='home'&&curTab==='all')?'flex':'none';
+}
+
+function applyPlaylistButtonCssFix(){
+  if(document.getElementById('playlistBtnCssFix'))return;
+  const style=document.createElement('style');
+  style.id='playlistBtnCssFix';
+  style.textContent=`
+    .mc-playlist-btn{
+      position:absolute;bottom:6px;left:6px;background:rgba(0,0,0,.55);border:none;
+      width:26px;height:26px;border-radius:50%;display:flex;align-items:center;
+      justify-content:center;color:#fff;cursor:pointer;opacity:0;
+      transition:opacity .15s,color .15s,background .15s;z-index:3;
+    }
+    .mc:hover .mc-playlist-btn{opacity:1;}
+    .mc-playlist-btn:hover{background:var(--a);color:#000;}
+    .tp-playlist-btn{
+      margin-left:auto;flex-shrink:0;background:transparent;border:none;color:var(--t2);
+      width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;
+      cursor:pointer;opacity:0;transition:opacity .12s,color .12s,background .12s;
+    }
+    .tp-track:hover .tp-playlist-btn{opacity:1;}
+    .tp-playlist-btn:hover{background:var(--a);color:#000;}
+  `;
+  document.head.appendChild(style);
+}
+
+function applyFullscreenCssFix(){
+  if(document.getElementById('fullscreenCssFix'))return;
+  const style=document.createElement('style');
+  style.id='fullscreenCssFix';
+  style.textContent=`
+    .pb:fullscreen{border-radius:0;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;}
+    .pb:fullscreen video{width:100%;height:100%;object-fit:contain;}
+    video:fullscreen{width:100%;height:100%;object-fit:contain;}
+  `;
+  document.head.appendChild(style);
+}
+
+// ══════════════════════════════════════════════════════════════
 // ДОБАВЛЕНО: мобильная адаптация интерфейса.
 //
 // Диагноз: в style.css на ширине ≤640px сайдбар полностью скрывается
@@ -2294,13 +3250,181 @@ window.addEventListener('unhandledrejection', e => console.warn('[неважна
 // навигация добавляются здесь через JS (создание <style> и DOM-узла),
 // по тому же принципу, что и профиль в шапке (см. auth-gate.js).
 // ══════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: вынос .track-panel-tab из DOM .track-panel.
+//
+// Язычок был вложен ВНУТРЬ панели в HTML — а CSS-трансформация родителя
+// (transform:translateX при .collapsed) создаёт новый containing block
+// даже для position:fixed потомков, так что язычок физически едет вместе
+// с панелью при любой анимации и улетает за экран вместе с ней при
+// закрытии. Единственный надёжный способ починить это, не трогая
+// index.html — переставить язычок в DOM так, чтобы он стал СЛЕДУЮЩИМ
+// СОСЕДОМ панели, а не её потомком (тогда трансформация панели на него
+// не действует), и переключить CSS-селекторы с потомка (" ") на
+// "соседа" (~) — см. applyMobileEnhancements ниже.
+// ══════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: у каждого видео теперь своя ссылка — как на YouTube.
+//
+// Реализовано через query-параметр (?v=<id>), а НЕ через путь вида
+// /watch/<id>: сайт раздаётся через `npx serve -l 3000` БЕЗ флага -s
+// (SPA-fallback, см. start.bat) — а значит любой путь, кроме реально
+// существующих файлов на диске, при прямом переходе по ссылке или
+// обновлении страницы даст 404. Ссылка вида .../?v=xxx всегда безопасна:
+// она физически указывает на тот же самый index.html, просто с
+// параметром, который читает уже сам JS.
+// ══════════════════════════════════════════════════════════════
+function setVideoUrl(id){
+  try{
+    const url = id ? (location.pathname + '?v=' + encodeURIComponent(id)) : location.pathname;
+    if (location.pathname + location.search === url) return; // уже такой адрес — лишний шаг истории не нужен
+    history.pushState({ videoId: id || null }, '', url);
+  }catch(e){console.warn('[url] не удалось обновить адрес:',e.message);}
+}
+function getVideoIdFromUrl(){
+  try{ return new URLSearchParams(location.search).get('v'); }catch(e){ return null; }
+}
+// Кнопки "назад"/"вперёд" в браузере — открываем или закрываем видео по
+// адресной строке, без полной перезагрузки страницы.
+window.addEventListener('popstate', () => {
+  const id = getVideoIdFromUrl();
+  if (id) {
+    if (id !== curVidId) openVid(id);
+  } else if (curVidId) {
+    const p = document.getElementById('player');
+    p.pause(); p.src = '';
+    document.getElementById('vp').classList.remove('on');
+    document.getElementById('endScreen').classList.remove('show');
+    curVidId = null;
+  }
+  const artist = getArtistFromUrl();
+  if (artist) {
+    if (artist !== MS.artist || MS.mode !== 'artist_page') {
+      showMusicPage();
+      buildAllTracks().then(all => renderArtistPage(artist, all)).catch(e=>console.warn('[popstate artist]',e));
+    }
+  } else if (MS.mode === 'artist_page') {
+    renderMusicPage('artists');
+  }
+});
+
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: у каждого исполнителя тоже своя ссылка (?artist=<имя>),
+// по тому же принципу, что и у видео выше.
+// ══════════════════════════════════════════════════════════════
+function setArtistUrl(name){
+  try{
+    const url = name ? (location.pathname + '?artist=' + encodeURIComponent(name)) : location.pathname;
+    if (location.pathname + location.search === url) return;
+    history.pushState({ artist: name || null }, '', url);
+  }catch(e){console.warn('[url] не удалось обновить адрес:',e.message);}
+}
+function getArtistFromUrl(){
+  try{ return new URLSearchParams(location.search).get('artist'); }catch(e){ return null; }
+}
+
+function repositionTrackPanelTab(){
+  // ИСПРАВЛЕНИЕ: эта функция раньше вызывалась безусловно на ЛЮБОМ экране.
+  // Но вынос язычка из .track-panel в DOM ломает десктопную раскладку —
+  // там .track-panel-tab обязан оставаться ДОЧЕРНИМ элементом .track-panel
+  // (position:absolute:left:-28px рассчитан именно на позиционирование
+  // относительно родителя с position:fixed). На десктопе язычок после
+  // выноса зависал в чужом контексте позиционирования и пропадал/уезжал
+  // не туда. Теперь функция реально что-то делает только на мобильной
+  // ширине; на десктопе — no-op, DOM остаётся как в оригинальном index.html.
+  if(!window.matchMedia('(max-width:640px)').matches)return;
+  const tab=document.getElementById('trackPanelTab');
+  const panel=document.getElementById('trackPanel');
+  if(!tab||!panel)return;
+  if(tab.previousElementSibling===panel)return; // уже переставлен
+  panel.insertAdjacentElement('afterend',tab);
+}
+
 function applyMobileEnhancements(){
   if(document.getElementById('mobileEnhanceStyle'))return;
+
+  // ДОБАВЛЕНО: см. комментарий в CSS выше про .track-panel-tab — вынести
+  // язычок из DOM панели, иначе он едет вместе с ней при translateX и
+  // улетает за экран при закрытии.
+  repositionTrackPanelTab();
 
   const style=document.createElement('style');
   style.id='mobileEnhanceStyle';
   style.textContent=`
     @media (max-width:640px){
+      /* ИСПРАВЛЕНИЕ: .side скрывается на ≤640px (см. style.css), но контент
+         (.main/.vp/.music-page/.dl-page) и музыкальный бар (.mbar) по-прежнему
+         сдвигались на margin-left/left:var(--side-w) (240px) — весь сайт был
+         сжат в узкую полоску у правого края экрана. Отступа под скрытый
+         сайдбар больше нет. */
+      .main,.vp,.music-page,.dl-page{margin-left:0!important;}
+      .mbar{left:0!important;}
+
+      /* ИСПРАВЛЕНИЕ: мини-плеер музыки (.mbar, bottom:0 при .active) и его
+         "таб"-ручка висели на той же высоте, что и новая нижняя навигация —
+         буквально друг на друге. Поднимаем их над панелью навигации. */
+      .mbar.active{bottom:calc(56px + env(safe-area-inset-bottom,0px))!important;}
+      .mbar-tab.active{bottom:calc(var(--mbar-h) + 56px + env(safe-area-inset-bottom,0px))!important;}
+
+      /* ИСПРАВЛЕНИЕ: "не видно имени файла" — в оригинальном CSS уже было
+         правило ".mbar-meta{display:none}" на этом брейкпоинте: название
+         трека и артист были скрыты вообще без какой-либо альтернативы.
+         Плюс сам .mbar рассчитан на десктопную ширину — обложка + полный
+         блок кнопок (шаффл/prev/play/next/повтор/дизлайк) + прогресс-бар
+         с таймкодами + канвас-эквалайзер + громкость одновременно физически
+         не помещаются в 320-390px. Возвращаем название (главное, что нужно
+         видеть) и убираем наименее важное для тач-экрана — эквалайзер и
+         громкость (регулируется железными кнопками телефона), прогресс-бар
+         (время видно в развёрнутой панели треков). Из кнопок оставляем
+         только prev/play/next. Тап по обложке/названию открывает полную
+         панель со всеми остальными органами управления (см. JS ниже). */
+      .mbar{padding:8px 12px;gap:10px;height:auto;min-height:64px;}
+      .mbar-meta{display:flex!important;flex-direction:column;justify-content:center;flex:1;min-width:0;}
+      .mbar-right,.mbar-prog{display:none!important;}
+      .mbar-center{flex:0 0 auto!important;max-width:none;}
+      .mbar-btns{gap:4px;}
+      .mbar-btns .mbtn{width:34px;height:34px;}
+      #mShuf,#mLoop,#mDislike{display:none!important;}
+
+      /* ИСПРАВЛЕНИЕ: панель треков (.track-panel) — фиксированные 300px,
+         на экране ~320-390px это либо съезжало за край, либо перекрывало
+         почти весь остальной интерфейс. На мобиле — во всю ширину. */
+      .track-panel{width:100vw!important;}
+      /* ИСПРАВЛЕНИЕ: "закрывается не полностью". Анимация закрытия — это
+         translateX(<ширина панели>), чтобы панель полностью ушла за экран.
+         Правило выше меняет ширину на 100vw, но оригинальное правило
+         ".track-panel.show.collapsed{transform:translateX(200px)}" на этом
+         же брейкпоинте так и осталось со старым числом — панель "закрывалась"
+         сдвигом всего на 200px, а не на всю свою (уже 100vw) ширину, и
+         оставалась частично видна. Синхронизируем сдвиг с реальной шириной. */
+      .track-panel.show.collapsed{transform:translateX(100vw)!important;}
+      /* ИСПРАВЛЕНИЕ: "флажок съебнул за экран". .track-panel-tab был
+         ВЛОЖЕН внутрь .track-panel в HTML — а значит ехал ВМЕСТЕ с ней при
+         анимации translateX(100vw) (закрытие) и улетал за экран заодно с
+         панелью. На десктопе это случайно работало из-за узкой ширины
+         панели (300px) и смещения язычка на -28px — арифметика сходилась
+         так, что после сдвига он оказывался у правого края экрана. На
+         100vw-панели так не выходит: сдвиг на всю ширину экрана уносит
+         вместе с ней и язычок, независимо от его смещения.
+         CSS-трансформация родителя создаёт новый containing block даже для
+         position:fixed потомков — так что "просто сделать fixed" не
+         помогает, пока язычок остаётся ВНУТРИ .track-panel. Единственное
+         решение — вынести его из DOM панели (см. функцию repositionTrackPanelTab
+         ниже, вызывается из applyMobileEnhancements), чтобы он вообще не
+         зависел от transform родителя, и управлять им через селектор
+         "соседа" (~), а не потомка. */
+      .track-panel-tab{
+        display:none!important;
+        position:fixed!important;left:0!important;right:auto!important;top:50%!important;
+        transform:translateY(-50%) scaleX(-1)!important;
+        transition:transform .25s ease!important;
+        z-index:100!important;
+      }
+      #trackPanel.show ~ .track-panel-tab{display:flex!important;}
+      .track-panel-tab svg{transform:scaleX(-1);} /* иконку возвращаем в нормальный вид */
+      #trackPanel.collapsed ~ .track-panel-tab{transform:translateY(-50%) scaleX(1)!important;}
+      #trackPanel.collapsed ~ .track-panel-tab svg{transform:scaleX(1);}
+
       body{padding-bottom:calc(58px + env(safe-area-inset-bottom,0px));}
       #mobileBottomNav{
         position:fixed;left:0;right:0;bottom:0;z-index:99998;
@@ -2319,9 +3443,24 @@ function applyMobileEnhancements(){
       #mobileBottomNav .mbn-item.on .mbn-dot{opacity:1;}
       /* Увеличенные зоны нажатия для контролов плеера — палец толще курсора */
       .pc-btn,#pcFs,#pcPip,#pcVol{min-width:42px;min-height:42px;}
-      /* Шапка на узких экранах переносится, а не сжимается в кашу */
-      .hdr{flex-wrap:wrap;row-gap:8px;}
+
+      /* ИСПРАВЛЕНИЕ: раньше здесь был flex-wrap — шапка переносилась на
+         вторую строку, но .main/.vp/.music-page/.dl-page отступают от неё
+         на ФИКСИРОВАННЫЙ var(--hdr-h) (56px), не зависящий от реальной
+         высоты шапки. Вторая строка шапки при переносе просто оказывалась
+         ПОД контентом — то самое наслаивание. Вместо переноса — шапка
+         остаётся в одну строку и сжимается: логотип теряет подпись,
+         зазоры и отступы уменьшены.
+      */
+      .hdr{padding:0 10px;gap:8px;flex-wrap:nowrap;}
+      .logo{min-width:auto!important;gap:6px;}
+      .logo span{display:none;}
       #authProfileBar{margin-left:auto;}
+      #authProfileBar span{max-width:70px!important;}
+
+      /* Панель быстрой загрузки в шапке — без ширины по умолчанию, на узком
+         экране могла вылезать за края вместо переноса полей. */
+      .dl-inline{max-width:94vw!important;flex-wrap:wrap;}
     }
     @media (min-width:641px){ #mobileBottomNav{display:none!important;} }
   `;
@@ -2359,6 +3498,22 @@ function applyMobileEnhancements(){
   document.querySelectorAll('.si').forEach(si=>{
     new MutationObserver(syncActive).observe(si,{attributes:true,attributeFilter:['class']});
   });
+
+  // ДОБАВЛЕНО: на мобиле компактный мини-плеер прячет часть кнопок
+  // (шаффл/повтор/дизлайк/прогресс/громкость), чтобы освоить место под
+  // название трека. Тап по обложке или названию открывает полную панель
+  // треков — там доступны все спрятанные органы управления.
+  const mbarInfoArea=document.getElementById('mbarArt');
+  const mbarMeta=document.getElementById('mbar')?.querySelector('.mbar-meta');
+  [mbarInfoArea,mbarMeta].forEach(el=>{
+    if(!el)return;
+    el.style.cursor='pointer';
+    el.addEventListener('click',()=>{
+      if(!window.matchMedia('(max-width:640px)').matches)return;
+      const p=document.getElementById('trackPanel');
+      if(p&&p.classList.contains('show'))toggleTP();
+    });
+  });
 }
 
 
@@ -2384,11 +3539,32 @@ async function init(){
   try{ applyMobileEnhancements(); }
   catch(e){ console.warn('[init] сбой мобильной адаптации (не критично):', e); }
 
+  try{ applyFullscreenCssFix(); }
+  catch(e){ console.warn('[init] сбой CSS-фикса фуллскрина (не критично):', e); }
+
+  try{ setupMediaSessionHandlers(); }
+  catch(e){ console.warn('[init] сбой Media Session (не критично):', e); }
+
+  try{ applyIosHomeScreenMeta(); }
+  catch(e){ console.warn('[init] сбой мета-тегов iOS (не критично):', e); }
+
+  try{ injectPlaylistsNavButton(); }
+  catch(e){ console.warn('[init] сбой кнопки плейлистов (не критично):', e); }
+
+  try{ applyPlaylistButtonCssFix(); }
+  catch(e){ console.warn('[init] сбой стилей кнопки плейлиста (не критично):', e); }
+
+  try{ injectShortsPromoBanner(); }
+  catch(e){ console.warn('[init] сбой баннера шортсов (не критично):', e); }
+
   try{ await checkServerStatus(); }
   catch(e){ console.warn('[init] сбой проверки статуса сервера (не критично):', e); }
 
   try{ await hydrateLikesFromAccount(); } // ДОБАВЛЕНО: лайки из аккаунта, не только из браузера
   catch(e){ console.warn('[init] сбой загрузки лайков аккаунта (не критично):', e); }
+
+  try{ await hydratePlaylistsFromAccount(); } // ДОБАВЛЕНО: плейлисты аккаунта
+  catch(e){ console.warn('[init] сбой загрузки плейлистов (не критично):', e); }
 
   setInterval(checkServerStatus, 20000);
   setInterval(()=>{
@@ -2399,6 +3575,31 @@ async function init(){
 
   try{ updateNotice(); await renderPage(); }
   catch(e){ console.warn('[init] сбой первого рендера страницы (не критично):', e); }
+
+  // ДОБАВЛЕНО: открываем видео прямо со страницы загрузки, если в адресе
+  // есть ?v=<id> — это и есть та самая "своя ссылка" в действии: по
+  // прямому переходу/шэрингу ссылки видео открывается сразу.
+  try{
+    const deepLinkId=getVideoIdFromUrl();
+    if(deepLinkId)await openVid(deepLinkId);
+  }catch(e){ console.warn('[init] сбой открытия видео по ссылке (не критично):', e); }
+
+  // ДОБАВЛЕНО: то же самое для страницы исполнителя (?artist=<имя>).
+  try{
+    const deepLinkArtist=getArtistFromUrl();
+    if(deepLinkArtist){
+      showMusicPage();
+      const all=await buildAllTracks();
+      await renderArtistPage(deepLinkArtist,all);
+    }
+  }catch(e){ console.warn('[init] сбой открытия исполнителя по ссылке (не критично):', e); }
+
+  // ДОБАВЛЕНО: то же самое для шортса (?s=<id>) — открываем ленту сразу
+  // с нужным видео первым.
+  try{
+    const deepLinkShort=getShortIdFromUrl();
+    if(deepLinkShort)await openShortsFeed(deepLinkShort);
+  }catch(e){ console.warn('[init] сбой открытия шортса по ссылке (не критично):', e); }
 
   (async()=>{
     try{

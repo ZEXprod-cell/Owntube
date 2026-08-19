@@ -20,7 +20,15 @@ function loadUsers() {
 }
 
 function saveUsers(users) {
-  fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf-8');
+  // ИСПРАВЛЕНИЕ (аудит безопасности): раньше писали прямо в users.json —
+  // при падении процесса/потере питания ровно в момент записи файл мог
+  // остаться битым (обрезанным), теряя всех зарегистрированных
+  // пользователей и их лайки разом. Пишем во временный файл и атомарно
+  // переименовываем — на одной файловой системе rename() не оставляет
+  // "промежуточного" состояния.
+  const tmpFile = USERS_FILE + '.tmp';
+  fs.writeFileSync(tmpFile, JSON.stringify(users, null, 2), 'utf-8');
+  fs.renameSync(tmpFile, USERS_FILE);
 }
 
 // ✅ Больше НЕ нужно вручную копировать один и тот же токен в config.js и
@@ -74,4 +82,72 @@ function setLike(username, type, id, state) {
   return u.likes;
 }
 
-module.exports = { loadUsers, saveUsers, getJwtSecret, normUsername, getLikes, setLike };
+// ══════════════════════════════════════════════════════════════
+// ДОБАВЛЕНО: плейлисты, привязанные к аккаунту — тот же принцип, что и
+// лайки выше: хранятся прямо в записи пользователя, переживают смену
+// браузера/устройства.
+// ══════════════════════════════════════════════════════════════
+function getPlaylists(username) {
+  const users = loadUsers();
+  const u = users[normUsername(username)];
+  return (u && u.playlists) ? u.playlists : {};
+}
+
+function createPlaylist(username, name) {
+  const users = loadUsers();
+  const key = normUsername(username);
+  const u = users[key];
+  if (!u) return null;
+  if (!u.playlists) u.playlists = {};
+  const id = crypto.randomUUID();
+  u.playlists[id] = { id, name: String(name || 'Без названия').slice(0, 100), trackIds: [], createdAt: Date.now() };
+  saveUsers(users);
+  return u.playlists[id];
+}
+
+function deletePlaylist(username, playlistId) {
+  const users = loadUsers();
+  const key = normUsername(username);
+  const u = users[key];
+  if (!u || !u.playlists || !u.playlists[playlistId]) return false;
+  delete u.playlists[playlistId];
+  saveUsers(users);
+  return true;
+}
+
+function renamePlaylist(username, playlistId, name) {
+  const users = loadUsers();
+  const key = normUsername(username);
+  const u = users[key];
+  if (!u || !u.playlists || !u.playlists[playlistId]) return null;
+  u.playlists[playlistId].name = String(name || '').slice(0, 100) || u.playlists[playlistId].name;
+  saveUsers(users);
+  return u.playlists[playlistId];
+}
+
+// action: 'add' | 'remove' | 'reorder'
+function updatePlaylistTracks(username, playlistId, action, trackId, trackIds) {
+  const users = loadUsers();
+  const key = normUsername(username);
+  const u = users[key];
+  if (!u || !u.playlists || !u.playlists[playlistId]) return null;
+  const pl = u.playlists[playlistId];
+  if (action === 'add') {
+    if (!pl.trackIds.includes(trackId)) pl.trackIds.push(trackId);
+  } else if (action === 'remove') {
+    pl.trackIds = pl.trackIds.filter(id => id !== trackId);
+  } else if (action === 'reorder' && Array.isArray(trackIds)) {
+    // Разрешаем переставлять только те id, что уже реально в плейлисте —
+    // так с клиента нельзя подменить список произвольными id.
+    const existing = new Set(pl.trackIds);
+    const filtered = trackIds.filter(id => existing.has(id));
+    if (filtered.length === pl.trackIds.length) pl.trackIds = filtered;
+  }
+  saveUsers(users);
+  return pl;
+}
+
+module.exports = {
+  loadUsers, saveUsers, getJwtSecret, normUsername, getLikes, setLike,
+  getPlaylists, createPlaylist, deletePlaylist, renamePlaylist, updatePlaylistTracks,
+};

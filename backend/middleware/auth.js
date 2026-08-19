@@ -15,6 +15,8 @@ const PROTECTED_PATHS = [
   // ДОБАВЛЕНО: лайки/избранное теперь привязаны к аккаунту (req.user.username),
   // поэтому эндпоинт тоже должен требовать валидный JWT.
   '/library/likes',
+  // ДОБАВЛЕНО: плейлисты тоже привязаны к аккаунту.
+  '/library/playlists',
 ];
 
 module.exports = function authMiddleware(req, res, next) {

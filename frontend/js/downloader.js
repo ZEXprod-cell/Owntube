@@ -11,6 +11,10 @@
 // с одного статического токена на систему логина/JWT. Теперь используем
 // настоящий токен из аккаунта, как и остальные защищённые запросы в проекте.
 
+// ДОБАВЛЕНО: перевод emoji-статусов на SVG (тот же принцип, что и в app.js).
+const SVG_ERROR = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" style="vertical-align:-1px"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+const SVG_CHECK = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px"><path d="M20 6 9 17l-5-5"/></svg>';
+
 // === ПУТИ ПО УМОЛЧАНИЮ (изменено: audio → music) ===
 const DEFAULT_PATHS = {
   music: "F:\\biz.negr-off.twc",
@@ -89,7 +93,7 @@ async function startDownloadInline() {
     });
 
     if (res.status === 401) {
-      text.textContent = '❌ Не авторизовано';
+      text.innerHTML = `${SVG_ERROR} Не авторизовано`;
       alert('Сессия истекла или вы не вошли в аккаунт. Войдите заново.');
       if (window.owntubeLogout) window.owntubeLogout();
       return;
@@ -99,14 +103,14 @@ async function startDownloadInline() {
 
     if (data.success) {
       fill.style.width = '100%';
-      text.textContent = `✅ ${type.toUpperCase()} (${numbering ? 'с №' : 'без'})`;
+      text.innerHTML = `${SVG_CHECK} ${type.toUpperCase()} (${numbering ? 'с №' : 'без'})`;
       console.log(`%c[ЗАКАЧАНО → ${DEFAULT_PATHS[type] || 'default'}]`, 'color:#00ff85; font-weight:bold');
     } else {
-      text.textContent = '❌ Ошибка';
+      text.innerHTML = `${SVG_ERROR} Ошибка`;
       alert('Ошибка скачивания: ' + (data.error || data.logs?.join('\n') || 'неизвестно'));
     }
   } catch (e) {
-    text.textContent = '❌ Нет соединения';
+    text.innerHTML = `${SVG_ERROR} Нет соединения`;
     alert('Сервер не отвечает. Запусти server.js заново');
   } finally {
     setTimeout(() => {

@@ -147,7 +147,7 @@
         #authGateOverlay .ag-tab.on{background:#242430;color:#fff;}
       </style>
       <div class="ag-box">
-        <div class="ag-brand"><div class="ag-brand-ico">▶</div><div class="ag-brand-name">Owntube</div></div>
+        <div class="ag-brand"><div class="ag-brand-ico"><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div><div class="ag-brand-name">Owntube</div></div>
         <div class="ag-tabs">
           <div class="ag-tab on" data-mode="login">Вход</div>
           <div class="ag-tab" data-mode="register">Регистрация</div>
