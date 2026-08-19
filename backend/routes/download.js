@@ -4,6 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { DEFAULT_DOWNLOADS_DIR, LIBRARY_VIDEO_DIR, LIBRARY_MUSIC_DIR, ALLOWED_BROWSERS } = require('../config');
 const { listFiles, postProcessThumbs } = require('../lib/coverProcessing');
+// ДОБАВЛЕНО: чтобы сразу обновить кэш видео-библиотеки после успешной
+// закачки видео (см. yt.on('close', ...) ниже), а не ждать фонового опроса.
+const { refreshVideoLibrary } = require('./library');
 
 const router = express.Router();
 
@@ -70,7 +73,16 @@ function buildArgs({ type, quality, numbering, browser, dir, url, noPlaylist }) 
     args.push(
       '-f', 'bestaudio[ext=m4a]/bestaudio',
       '-x', '--audio-format', 'mp3',
-      '--postprocessor-args', `ffmpeg:-b:a ${bitrate}k -id3v2_version 3`,
+      // ИСПРАВЛЕНИЕ: "номер 63 на всех скачанных с ютуба аудио" —
+      // настоящая причина. Разобрали реальный скачанный файл: в ID3v2-теге
+      // (то, что видят "нормальные" плееры) номера трека вообще нет — но
+      // ffmpeg при кодировании MP3 сам, автоматически, дописывает ещё и
+      // устаревший ID3v1-тег в конец файла, и КОНКРЕТНО ТАМ оказывается
+      // мусорный "track=63". Наша библиотека чтения (music-metadata)
+      // сливает данные ID3v1+ID3v2 и подхватывает этот мусор, раз в ID3v2
+      // поля нет. Дело было не в --parse-metadata (та правка ничего не
+      // трогала) — просто отключаем запись ID3v1 у ffmpeg целиком.
+      '--postprocessor-args', `ffmpeg:-b:a ${bitrate}k -id3v2_version 3 -write_id3v1 0`,
       '--write-thumbnail', '--convert-thumbnails', 'jpg',
       '--embed-metadata',
       '--parse-metadata', '%(playlist_title,playlist|)s:%(meta_album)s'
@@ -80,14 +92,7 @@ function buildArgs({ type, quality, numbering, browser, dir, url, noPlaylist }) 
     }
   } else {
     const fmt = VIDEO_FORMATS[quality] || VIDEO_FORMATS.best;
-    args.push(
-      '-f', fmt, '--merge-output-format', 'mp4', '--write-thumbnail', '--no-embed-thumbnail',
-      // ДОБАВЛЕНО: запись автора и названия видео в метаданные файла
-      // (не только в имя файла) — title/artist-теги внутри самого mp4.
-      '--embed-metadata',
-      '--parse-metadata', '%(uploader,channel,artist|Неизвестно)s:%(meta_artist)s',
-      '--parse-metadata', '%(title)s:%(meta_title)s'
-    );
+    args.push('-f', fmt, '--merge-output-format', 'mp4', '--write-thumbnail', '--no-embed-thumbnail');
   }
 
   const nameTemplate = numbering
@@ -111,6 +116,21 @@ router.post('/download', async (req, res) => {
   } = req.body;
 
   if (!url) return res.status(400).json({ error: 'URL не передан' });
+
+  // ДОБАВЛЕНО (аудит безопасности): URL раньше не проверялся вообще —
+  // можно было передать file:// (yt-dlp прочитал бы произвольный локальный
+  // файл сервера и скопировал его в папку загрузок, откуда он потом
+  // отдавался бы через /files) или другую нестандартную схему. Разрешаем
+  // только http/https — ровно то, что реально нужно для скачивания
+  // с видео/аудио-сайтов.
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return res.status(400).json({ error: 'Разрешены только http/https ссылки' });
+    }
+  } catch (e) {
+    return res.status(400).json({ error: 'Некорректный URL' });
+  }
 
   const dir = path.resolve(outputDir);
   if (!isAllowedDownloadDir(dir)) {
@@ -154,6 +174,14 @@ router.post('/download', async (req, res) => {
         const after = listFiles(dir, ['.mp3']);
         const newMp3 = after.filter(f => !before.has(f));
         await postProcessThumbs(dir, newMp3, thumbMode);
+      }
+      // ДОБАВЛЕНО: "скачанные видео не отображаются на сайте" — раньше
+      // кэш видео-библиотеки обновлялся только по фоновому опросу при
+      // следующем /library/video (может занять лишний цикл). Теперь сразу
+      // после успешной закачки видео явно обновляем кэш — новый файл
+      // виден уже на следующем запросе, без ожидания.
+      if (!isMusic && code === 0 && typeof refreshVideoLibrary === 'function') {
+        refreshVideoLibrary().catch(e => console.warn('[видео] не удалось обновить кэш после закачки:', e.message));
       }
     } catch (e) {
       console.error('[ОШИБКА постобработки обложек]', e);

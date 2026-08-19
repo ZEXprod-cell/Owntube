@@ -73,8 +73,16 @@ const ANIM_EXTENSIONS = ['.gif', '.webm'];
 // Нормализация: нижний регистр, убрать спецсимволы, сжать пробелы
 function norm(s) {
   if (!s) return '';
+  // ИСПРАВЛЕНИЕ: "обложки видео мешаются, если текст не на русском или не
+  // английском". Раньше регулярка [^a-z0-9а-яё...] оставляла только
+  // латиницу и кириллицу — любой другой алфавит (японский, китайский,
+  // корейский и т.д.) стирался целиком, заменяясь пробелом. Разные файлы,
+  // различающиеся только таким текстом, схлопывались в почти одинаковую
+  // "нормализованную" строку и путались при сопоставлении обложек.
+  // \p{L} и \p{N} (Unicode property escapes) охватывают буквы и цифры
+  // ЛЮБОГО алфавита, а не жёстко прописанный список из двух.
   return s.toLowerCase()
-    .replace(/[^a-z0-9а-яё\u0400-\u04FF]/g, ' ')
+    .replace(/[^\p{L}\p{N}]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -379,16 +387,35 @@ function enqueueProbe(relativePath, absPath, size, mtime) {
 async function runProbeQueue() {
   probeRunning = true;
   const CONC = 4;
+  let anyChanged = false;
   while (probeQueue.length) {
     const batch = probeQueue.splice(0, CONC);
     await Promise.all(batch.map(async ({ relativePath, absPath, size, mtime }) => {
       const dims = await probeDimensions(absPath);
-      dimsCache[relativePath] = { size, mtime, vertical: dims ? dims.vertical : false };
+      const vertical = dims ? dims.vertical : false;
+      const prev = dimsCache[relativePath];
+      // ИСПРАВЛЕНИЕ: "нет сортировки на гор/верт, верт видосы на главной
+      // быть не должно". getVerticalFast() по умолчанию отдаёт false для
+      // ещё не проверенных видео (см. ниже) — новое вертикальное видео
+      // сперва всегда выглядело "горизонтальным". Раньше здесь ничего не
+      // происходило, когда проверка (probe) наконец узнавала истинную
+      // ориентацию — закэшированный список видео (videoLibraryCache) так
+      // и оставался с неверным первоначальным значением навсегда, пока
+      // сам файл физически не изменится. Теперь отслеживаем, изменилось
+      // ли что-то реально важное (не просто прогрев кэша при старте).
+      if (!prev || prev.vertical !== vertical) anyChanged = true;
+      dimsCache[relativePath] = { size, mtime, vertical };
       probeInFlight.delete(relativePath);
       markDimsDirty();
     }));
   }
   probeRunning = false;
+  // Обновляем кэш видео-библиотеки одним махом после всей очереди, а не
+  // на каждый отдельный файл — иначе при первом прогреве с сотнями видео
+  // это вызвало бы сотни полных пересканов подряд.
+  if (anyChanged && videoLibraryCache) {
+    refreshVideoLibrary().catch(e => console.warn('[видео] не удалось обновить кэш после проверки ориентации:', e.message));
+  }
 }
 
 function getVerticalFast(relativePath, absPath, size, mtime) {
@@ -426,28 +453,90 @@ async function walkLibrary(dir, extensions, base = '') {
 // ============================================================
 // ВИДЕО
 // ============================================================
-router.get('/library/video', async (req, res) => {
+// ИСПРАВЛЕНИЕ: раньше /library/video на КАЖДЫЙ запрос заново обходило всю
+// файловую систему и делало fs.stat() на каждый файл — без кэша вообще
+// (в отличие от музыки, которая уже кэшируется ниже). При большой
+// библиотеке это не просто "долго грузится" само по себе: тяжёлая
+// обработка тысяч файлов в Promise.all() виснет на event loop Node.js и
+// может задержать ДРУГОЙ, параллельный запрос — включая сам запрос на
+// стрим видео, из-за которого воспроизведение не стартует, даже если сам
+// файл микроскопический. Теперь кэшируется по тому же принципу, что и
+// музыка: ответ мгновенный из памяти, актуальность проверяется в фоне.
+let videoLibraryCache = null;
+let videoSnapshot = null;
+let videoBuilding = false;
+
+async function buildVideoItems() {
+  const items = await walkLibrary(LIBRARY_VIDEO_DIR, VIDEO_EXTENSIONS);
+  const withUrls = items.map(it => {
+    const absPath = path.join(LIBRARY_VIDEO_DIR, it.relativePath);
+    const vertical = getVerticalFast(it.relativePath, absPath, it.size, it.mtime);
+    const anim = findAnimCoverForVideo(it.name);
+    const cover = findCoverForVideo(it.name);
+    return {
+      ...it,
+      vertical,
+      streamUrl: `/stream/video/${encodeURIComponent(it.relativePath).replace(/%2F/g, '/')}`,
+      animCoverUrl: anim ? anim.streamUrl : null,
+      animCoverType: anim ? anim.type : null,
+      coverUrl: cover ? cover.coverUrl : null,
+    };
+  });
+  return { items: withUrls, snapshot: computeSnapshot(items) };
+}
+
+let videoRefreshQueued = false;
+async function refreshVideoLibrary() {
+  if (videoBuilding) { videoRefreshQueued = true; return; }
+  videoBuilding = true;
+  try {
+    const { items, snapshot } = await buildVideoItems();
+    videoLibraryCache = items;
+    videoSnapshot = snapshot;
+    console.log(`[видео] библиотека обновлена: ${items.length} файлов`);
+  } catch (e) {
+    console.warn('[видео] ошибка обновления библиотеки:', e.message);
+  } finally {
+    videoBuilding = false;
+    // ДОБАВЛЕНО: если во время обновления пришёл ещё один запрос на
+    // обновление — не теряем его, а honestly перезапускаем сразу после.
+    if (videoRefreshQueued) { videoRefreshQueued = false; refreshVideoLibrary(); }
+  }
+}
+
+async function hasVideoLibraryChanged() {
   try {
     const items = await walkLibrary(LIBRARY_VIDEO_DIR, VIDEO_EXTENSIONS);
-    const withUrls = items.map(it => {
-      const absPath = path.join(LIBRARY_VIDEO_DIR, it.relativePath);
-      const vertical = getVerticalFast(it.relativePath, absPath, it.size, it.mtime);
-      const anim = findAnimCoverForVideo(it.name);
-      const cover = findCoverForVideo(it.name);
-      return {
-        ...it,
-        vertical,
-        streamUrl: `/stream/video/${encodeURIComponent(it.relativePath).replace(/%2F/g, '/')}`,
-        animCoverUrl: anim ? anim.streamUrl : null,
-        animCoverType: anim ? anim.type : null,
-        // ДОБАВЛЕНО: см. блок "СТАТИЧНЫЕ ОБЛОЖКИ ВИДЕО" выше.
-        coverUrl: cover ? cover.coverUrl : null,
-      };
-    });
+    const snap = computeSnapshot(items);
+    // ИСПРАВЛЕНИЕ: раньше здесь же обновлялся videoSnapshot ДО того, как
+    // videoLibraryCache (то, что реально отдаётся клиентам) успевал
+    // обновиться в refreshVideoLibrary() — гонка состояний, из-за которой
+    // при повторных проверках "изменение" могло больше не обнаружиться,
+    // хотя кэш с данными для клиентов ещё не обновлялся. Теперь эта
+    // функция только СООБЩАЕТ, изменилось ли что-то, а обновлять
+    // videoSnapshot может только сам refreshVideoLibrary() — вместе с
+    // videoLibraryCache, атомарно.
+    return !videoSnapshot || !snapshotsEqual(videoSnapshot, snap);
+  } catch {
+    return false;
+  }
+}
+// Прогрев кэша при старте сервера — так же, как для музыки ниже.
+setTimeout(() => { console.log('[видео] прогрев кэша...'); refreshVideoLibrary(); }, 1500);
+
+router.get('/library/video', async (req, res) => {
+  try {
+    if (!videoLibraryCache) {
+      await refreshVideoLibrary();
+      return res.json({ items: videoLibraryCache || [] });
+    }
     res.setHeader('Cache-Control', 'no-cache');
-    res.json({ items: withUrls });
+    res.json({ items: videoLibraryCache });
+    // Актуальность проверяем в фоне, не блокируя ответ.
+    hasVideoLibraryChanged().then(changed => { if (changed) refreshVideoLibrary(); });
   } catch (err) {
     console.error('[ОШИБКА /library/video]', err);
+    if (videoLibraryCache) return res.json({ items: videoLibraryCache });
     res.status(500).json({ error: 'Не удалось прочитать видео-библиотеку' });
   }
 });
@@ -481,6 +570,26 @@ async function extractAndCacheCover(absPath, relativePath) {
   }
 }
 
+// ДОБАВЛЕНО: номер трека берём ТОЛЬКО из ID3v2 (TRCK), игнорируя ID3v1.
+// Причина (нашли, разобрав реальный скачанный файл): у файлов без TRCK
+// в ID3v2 объединённое поле music-metadata common.track.no подхватывало
+// мусорное значение из отдельного, устаревшего ID3v1-тега, который ffmpeg
+// дописывает в конец файла автоматически (там и оказывалось "63" — тег,
+// который обычные плееры игнорируют, раз есть ID3v2, а наш общий парсинг
+// подхватывал). Explicit-чтение из ID3v2 отфильтровывает этот источник.
+function getId3v2TrackNumber(metadata) {
+  for (const container of ['ID3v2.4', 'ID3v2.3', 'ID3v2.2']) {
+    const frames = metadata.native[container];
+    if (!frames) continue;
+    const trck = frames.find(f => f.id === 'TRCK');
+    if (trck && trck.value != null) {
+      const n = parseInt(String(trck.value).split('/')[0], 10);
+      if (!isNaN(n) && n > 0 && n <= 100) return n;
+    }
+  }
+  return null;
+}
+
 async function readAudioTags(absPath, relativePath, size, mtime) {
   const cached = audioTagsCache.get(relativePath);
   if (cached && cached.size === size && cached.mtime === mtime) return cached.tags;
@@ -488,11 +597,22 @@ async function readAudioTags(absPath, relativePath, size, mtime) {
   try {
     const metadata = await mm.parseFile(absPath, { duration: false, skipCovers: true });
     const c = metadata.common;
+    let trackNumber = getId3v2TrackNumber(metadata);
+    // Резервный источник — номер в самом начале имени файла: yt-dlp
+    // называет файлы "01 - Artist - Title.mp3", когда включена нумерация.
+    if (trackNumber == null) {
+      const base = path.basename(relativePath, path.extname(relativePath));
+      const m = /^(\d{1,3})\s*[-.]\s/.exec(base);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > 0 && n <= 100) trackNumber = n;
+      }
+    }
     tags = {
       title: c.title || null,
       artist: c.artist || null,
       album: c.album || null,
-      trackNumber: (c.track && c.track.no && c.track.no <= 100) ? c.track.no : null,
+      trackNumber,
     };
   } catch {
     tags = { title: null, artist: null, album: null, trackNumber: null };
@@ -752,6 +872,77 @@ router.post('/library/likes', (req, res) => {
 });
 
 // ============================================================
+// ДОБАВЛЕНО: ПЛЕЙЛИСТЫ — привязаны к аккаунту, тот же принцип, что лайки.
+// ============================================================
+const { getPlaylists, createPlaylist, deletePlaylist, renamePlaylist, updatePlaylistTracks } = require('../lib/authStore');
+
+router.get('/library/playlists', (req, res) => {
+  try {
+    if (!req.user || !req.user.username) return res.status(401).json({ error: 'Unauthorized' });
+    res.json({ playlists: getPlaylists(req.user.username) });
+  } catch (e) {
+    console.error('[ОШИБКА /library/playlists]', e);
+    res.status(500).json({ error: 'Не удалось получить плейлисты' });
+  }
+});
+
+router.post('/library/playlists', (req, res) => {
+  try {
+    if (!req.user || !req.user.username) return res.status(401).json({ error: 'Unauthorized' });
+    const { name } = req.body || {};
+    if (!name || !String(name).trim()) return res.status(400).json({ error: 'Укажите название плейлиста' });
+    const pl = createPlaylist(req.user.username, String(name).trim());
+    if (!pl) return res.status(404).json({ error: 'Пользователь не найден' });
+    res.json({ ok: true, playlist: pl });
+  } catch (e) {
+    console.error('[ОШИБКА POST /library/playlists]', e);
+    res.status(500).json({ error: 'Не удалось создать плейлист' });
+  }
+});
+
+router.patch('/library/playlists/:id', (req, res) => {
+  try {
+    if (!req.user || !req.user.username) return res.status(401).json({ error: 'Unauthorized' });
+    const { name } = req.body || {};
+    const pl = renamePlaylist(req.user.username, req.params.id, name);
+    if (!pl) return res.status(404).json({ error: 'Плейлист не найден' });
+    res.json({ ok: true, playlist: pl });
+  } catch (e) {
+    console.error('[ОШИБКА PATCH /library/playlists/:id]', e);
+    res.status(500).json({ error: 'Не удалось переименовать плейлист' });
+  }
+});
+
+router.delete('/library/playlists/:id', (req, res) => {
+  try {
+    if (!req.user || !req.user.username) return res.status(401).json({ error: 'Unauthorized' });
+    const ok = deletePlaylist(req.user.username, req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Плейлист не найден' });
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[ОШИБКА DELETE /library/playlists/:id]', e);
+    res.status(500).json({ error: 'Не удалось удалить плейлист' });
+  }
+});
+
+router.post('/library/playlists/:id/tracks', (req, res) => {
+  try {
+    if (!req.user || !req.user.username) return res.status(401).json({ error: 'Unauthorized' });
+    const { trackId, trackIds } = req.body || {};
+    const action = req.body && req.body.action;
+    if (action !== 'add' && action !== 'remove' && action !== 'reorder') {
+      return res.status(400).json({ error: "action должен быть 'add' | 'remove' | 'reorder'" });
+    }
+    const pl = updatePlaylistTracks(req.user.username, req.params.id, action, trackId, trackIds);
+    if (!pl) return res.status(404).json({ error: 'Плейлист не найден' });
+    res.json({ ok: true, playlist: pl });
+  } catch (e) {
+    console.error('[ОШИБКА POST /library/playlists/:id/tracks]', e);
+    res.status(500).json({ error: 'Не удалось изменить плейлист' });
+  }
+});
+
+// ============================================================
 // СТРИМИНГ ФАЙЛОВ
 // ============================================================
 router.use('/stream/video', express.static(LIBRARY_VIDEO_DIR, {
@@ -765,3 +956,4 @@ router.use('/stream/music', express.static(LIBRARY_MUSIC_DIR, {
 setTimeout(() => { console.log('[music] прогрев кэша...'); refreshMusicLibrary(); }, 1500);
 
 module.exports = router;
+module.exports.refreshVideoLibrary = refreshVideoLibrary;
